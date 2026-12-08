@@ -78,11 +78,15 @@ function Read-NikkeCodeState {
     param([string]$Path)
     $state = [pscustomobject]@{
         Revision = [uint32]0; Confirmed = @{}; ConfirmedChecksum = ''
-        Issued = @{}; Pending = $null; LatestRecords = @{}; RecoveringRevision = $false; RecoveryRevision = $null
+        Issued = @{}; Pending = $null; LatestRecords = @{}; ExcludedRoles = @{}
+        RecoveringRevision = $false; RecoveryRevision = $null
     }
     if (-not [IO.File]::Exists($Path)) { return $state }
     $saved = Import-Clixml -LiteralPath $Path
     if ($saved.PSObject.Properties['LatestRecords']) {
+        if (-not $saved.PSObject.Properties['ExcludedRoles']) {
+            $saved | Add-Member -NotePropertyName ExcludedRoles -NotePropertyValue @{}
+        }
         if (-not $saved.PSObject.Properties['RecoveryRevision']) {
             $saved | Add-Member -NotePropertyName RecoveryRevision -NotePropertyValue $null
             if ($saved.RecoveringRevision -and -not $saved.Confirmed.Count -and $saved.Revision -ne 0) {
@@ -129,6 +133,7 @@ function Update-NikkePendingCode {
     $changes = @{}
     $ordered = [Collections.Generic.List[byte[]]]::new()
     foreach ($key in ($State.LatestRecords.Keys | Sort-Object { [int]$_ })) {
+        if ($State.ExcludedRoles.ContainsKey($key)) { continue }
         $record = $State.LatestRecords[$key]
         if ($record -ceq $State.Confirmed[$key]) { continue }
         $changes[$key] = $record
@@ -203,15 +208,21 @@ function Restore-NikkeCodeRevision {
 }
 
 function New-NikkeCodeBatch {
-    param([string]$Path,$Records,$Dictionary)
+    param([string]$Path,$Records,$Dictionary,[string[]]$FailedNames)
     $state = Read-NikkeCodeState $Path
     $issues = @(foreach ($record in $Records) {
         try {
             $entry = ConvertTo-NikkeCodeRecord $record $Dictionary
-            $state.LatestRecords[[string]$entry.Number] = $entry.Encoded
+            $key = [string]$entry.Number
+            $state.LatestRecords[$key] = $entry.Encoded
+            $state.ExcludedRoles.Remove($key)
         }
         catch { $_.Exception.GetBaseException().Message }
     })
+    foreach ($name in $FailedNames) {
+        $key = Get-NikkeNameKey $name
+        if ($Dictionary.Roles.ContainsKey($key)) { $state.ExcludedRoles[[string]$Dictionary.Roles[$key]] = $true }
+    }
     Update-NikkePendingCode $state $Dictionary.Version
     if ($state.LatestRecords.Count) { Save-NikkeCodeState $Path $state }
     return [pscustomobject]@{ Frame = $state.Pending; Issues = $issues }

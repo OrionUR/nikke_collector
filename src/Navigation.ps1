@@ -74,6 +74,20 @@ function Test-NikkeText {
     return $false
 }
 
+function Test-NikkeLobbyArk {
+    param([Drawing.Bitmap]$Image, [ref]$FailedReads)
+
+    $area = @(1792,949,114,59)
+    $reads = [Collections.Generic.List[string]]::new()
+    foreach ($mode in @(,@(2,'Original') + ,@(3,'Dark') + ,@(4,'Light') + ,@(4,'Original'))) {
+        $read = Read-NikkeText $Image $area $mode[0] $mode[1]
+        if ($read -ceq '方舟') { return $true }
+        $reads.Add("「$read」")
+    }
+    if ($null -ne $FailedReads) { $FailedReads.Value = $reads -join ' / ' }
+    return $false
+}
+
 function Test-NikkeListToggle {
     param([System.Drawing.Bitmap]$Image, [int]$X)
     $color = $Image.GetPixel($X, 270)
@@ -84,14 +98,21 @@ function Get-NikkePage {
     param([System.Drawing.Bitmap]$Image, [string]$Expected, [ref]$FailureDetail)
     switch ($Expected) {
         { $_ -in @('ResourceLobby','Inventory','Consumables','Materials','InventoryDetail','Outpost') } {
-            return Get-NikkeResourcePage $Image $Expected
+            return Get-NikkeResourcePage @PSBoundParameters
         }
         'Lobby' {
-            if ((Read-NikkeText $Image @(1792,949,114,59)) -eq '方舟' -and
-                ((Read-NikkeText $Image @(737,952,99,52)) -eq '商店' -or
-                 (Read-NikkeText $Image @(2450,373,74,32) 3) -eq '任务')) {
+            $reads = ''
+            if (-not (Test-NikkeLobbyArk $Image ([ref]$reads))) {
+                if ($null -ne $FailureDetail) { $FailureDetail.Value = "大厅「方舟」校验失败。OCR $reads。" }
+                return
+            }
+            $shop = Read-NikkeText $Image @(737,952,99,52)
+            if ($shop -ceq '商店') { return [pscustomobject]@{ Page = $Expected } }
+            $tasks = Read-NikkeText $Image @(2450,373,74,32) 3
+            if ($tasks -ceq '任务') {
                 return [pscustomobject]@{ Page = $Expected }
             }
+            if ($null -ne $FailureDetail) { $FailureDetail.Value = "大厅商店和任务标志校验失败。OCR「$shop」 / 「$tasks」。" }
         }
         { $_ -in @('List','Search','PlainList') } {
             if ((Test-NikkeText $Image @(15,32,92,36) '妮姬') -and
@@ -173,12 +194,14 @@ function Wait-NikkePage {
         [string]$SameRole,
         [string]$PreviousRole,
         [switch]$Stable,
-        [switch]$Quick
+        [switch]$Quick,
+        [double]$TimeoutSeconds = 9,
+        [switch]$NoDiagnostic
     )
-    $limit = if ($Quick) { 2.4 } else { 9 }
+    $limit = if ($Quick) { 2.4 } else { $TimeoutSeconds }
     $timeout = [Diagnostics.Stopwatch]::StartNew()
     $candidateSignature = $null
-    $recordFailure = $script:NikkeCaptureDiagnostics -and (-not $Quick -or $Expected -ne 'Search')
+    $recordFailure = $script:NikkeCaptureDiagnostics -and -not $NoDiagnostic -and (-not $Quick -or $Expected -ne 'Search')
     $lastFrame = $null
     $failureDetail = $null
     try {
@@ -199,7 +222,7 @@ function Wait-NikkePage {
                         if (-not $Stable -or ($candidateSignature -and
                             [NikkeCollector.Raster]::SameRoleShape($candidateSignature, $observation.Signature))) {
                             $observation | Add-Member -NotePropertyName Frame -NotePropertyValue $frame
-                            if ($script:NikkeCaptureDiagnostics -and -not $Quick -and $Expected -ne 'Search') {
+                            if ($script:NikkeCaptureDiagnostics -and -not $NoDiagnostic -and -not $Quick -and $Expected -ne 'Search') {
                                 $label = if ($Part) { "$Expected-$Part" } else { $Expected }
                                 Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $frame $label
                             }
@@ -210,7 +233,7 @@ function Wait-NikkePage {
                     }
                     else { $candidateSignature = $null }
                 }
-                if ($script:NikkeDiagnosticDirectory -and $timeout.Elapsed.TotalSeconds -ge ($limit - 0.35)) {
+                if ($script:NikkeDiagnosticDirectory -and -not $NoDiagnostic -and $timeout.Elapsed.TotalSeconds -ge ($limit - 0.35)) {
                     $file = Join-Path $script:NikkeDiagnosticDirectory "等待失败-$Expected-$Part.png"
                     $frame.Image.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
                 }
@@ -325,7 +348,7 @@ function Open-NikkeRoster {
     )
     $window = Wait-NikkeForegroundGame $Cancellation
     & $OnProgress 0 '已识别前台 NIKKE，正在确认大厅'
-    $lobby = Wait-NikkePage $window 'Lobby' $Cancellation
+    $lobby = Wait-NikkePage $window 'Lobby' $Cancellation -TimeoutSeconds 30
     try {
         if ($OnFrame) { & $OnFrame 0 'Lobby' $lobby.Frame.Image $lobby }
         return Move-NikkePage $lobby @(995,1323) 'List' $Cancellation
@@ -339,7 +362,8 @@ function Invoke-NikkeNavigation {
         [Threading.CancellationToken]$Cancellation,
         [scriptblock]$OnRole,
         [scriptblock]$OnProgress,
-        [scriptblock]$OnFrame
+        [scriptblock]$OnFrame,
+        [scriptblock]$OnSkip
     )
     $list = Open-NikkeRoster $Cancellation $OnProgress $OnFrame
     try {
@@ -356,7 +380,7 @@ function Invoke-NikkeNavigation {
     }
     finally { $list.Frame.Dispose() }
 
-    Invoke-NikkeRoleSequence $detail $Count $Cancellation $OnRole $OnProgress $OnFrame
+    Invoke-NikkeRoleSequence $detail $Count $Cancellation $OnRole $OnProgress $OnFrame -OnSkip $OnSkip
 }
 
 function Invoke-NikkeRoleSequence {
@@ -368,7 +392,8 @@ function Invoke-NikkeRoleSequence {
         [scriptblock]$OnProgress,
         [scriptblock]$OnFrame,
         [int]$StartIndex = 1,
-        [string]$FirstSignature
+        [string]$FirstSignature,
+        [scriptblock]$OnSkip
     )
     for ($index = $StartIndex; $index -le 10001; $index++) {
         $owned = [Collections.Generic.List[NikkeCollector.WindowFrame]]::new()
@@ -384,8 +409,9 @@ function Invoke-NikkeRoleSequence {
             }
             if (-not $FirstSignature) { $FirstSignature = $signature }
             if ($index -eq 10001) { throw '遍历角色列表时未能回到第一名。' }
+            if ($script:NikkeCaptureDiagnostics) { Start-NikkeDiagnosticScope $script:NikkeCaptureDiagnostics "第 $index 名妮姬" }
             & $OnProgress ($index - 1) "正在读取第 $index 名角色"
-            $detail = Invoke-NikkeRolePages $detail $index $Cancellation $owned $OnRole $OnFrame
+            $detail = Invoke-NikkeRolePages $detail $index $Cancellation $owned $OnRole $OnFrame -OnSkip $OnSkip
             if ($Count -gt 0) {
                 & $OnProgress $index "已完成 $index / $Count 名角色"
                 if ($index -eq $Count) { return }
@@ -399,6 +425,24 @@ function Invoke-NikkeRoleSequence {
     }
 }
 
+function Restore-NikkeRoleEquipment {
+    param($Detail, [Threading.CancellationToken]$Cancellation)
+    $wait = @{
+        Window = $Detail.Frame.Window; SameRole = $Detail.Signature; Cancellation = $Cancellation
+        Quick = $true; NoDiagnostic = $true
+    }
+    $equipment = Wait-NikkePage @wait -Expected 'Equipment'
+    if ($equipment) { return $equipment }
+    $skills = Wait-NikkePage @wait -Expected 'Skills'
+    if (-not $skills) { return }
+    try {
+        if ($skills.Frame.Client -eq $Detail.Frame.Client) {
+            Move-NikkePage $skills @(2088,(980 + $skills.OffsetY)) 'Equipment' $Cancellation -SameRole $Detail.Signature
+        }
+    }
+    finally { $skills.Frame.Dispose() }
+}
+
 function Invoke-NikkeRolePages {
     param(
         $Detail,
@@ -407,7 +451,8 @@ function Invoke-NikkeRolePages {
         [Collections.Generic.List[NikkeCollector.WindowFrame]]$Owned,
         [scriptblock]$OnRole,
         [scriptblock]$OnFrame,
-        [string]$SelectedName
+        [string]$SelectedName,
+        [scriptblock]$OnSkip
     )
     $window = $Detail.Frame.Window
     $signature = $Detail.Signature
@@ -415,50 +460,62 @@ function Invoke-NikkeRolePages {
         Index = $index; Name = $SelectedName; Detail = $detail; Gear = [ordered]@{}
         Skills = $null; Collection = $null; ReturnDetail = $null
     }
-    $offsetY = $detail.OffsetY
-    if ($OnFrame) { & $OnFrame $index 'Detail' $detail.Frame.Image $detail }
-    foreach ($part in $script:SlotPoints.Keys) {
-        if (-not (Test-NikkeOverload $detail.Frame.Image $part $offsetY)) {
-            $role.Gear[$part] = $null
-            continue
+    try {
+        $offsetY = $detail.OffsetY
+        if ($OnFrame) { & $OnFrame $index 'Detail' $detail.Frame.Image $detail }
+        foreach ($part in $script:SlotPoints.Keys) {
+            if (-not (Test-NikkeOverload $detail.Frame.Image $part $offsetY)) {
+                $role.Gear[$part] = $null
+                continue
+            }
+            $slot = $script:SlotPoints[$part]
+            $gear = Move-NikkePage $detail @($slot[0], ($slot[1] + $offsetY)) 'Gear' $Cancellation -Part $part
+            $owned.Add($gear.Frame)
+            $role.Gear[$part] = $gear
+            if ($OnFrame) { & $OnFrame $index $part $gear.Frame.Image $gear }
+            if ($OnRole -and $gear.RowsY.Count) {
+                # A second settled frame is available if a stroke is lost to the game's anti-aliasing.
+                Start-Sleep -Milliseconds 140
+                $alternate = Wait-NikkePage $window 'Gear' $Cancellation -Part $part
+                $owned.Add($alternate.Frame)
+                if ([Math]::Abs($gear.RowsY[0] - $alternate.RowsY[0]) -gt 4) { throw '装备弹窗的布局在采集时发生了变化。' }
+                $gear | Add-Member -NotePropertyName AlternateFrame -NotePropertyValue $alternate.Frame
+            }
+            $detail = Move-NikkePage $gear @(1565,$gear.CloseY) 'Equipment' $Cancellation -SameRole $signature
+            $owned.Add($detail.Frame)
         }
-        $slot = $script:SlotPoints[$part]
-        $gear = Move-NikkePage $detail @($slot[0], ($slot[1] + $offsetY)) 'Gear' $Cancellation -Part $part
-        $owned.Add($gear.Frame)
-        $role.Gear[$part] = $gear
-        if ($OnFrame) { & $OnFrame $index $part $gear.Frame.Image $gear }
-        if ($OnRole -and $gear.RowsY.Count) {
-            # A second settled frame is available if a stroke is lost to the game's anti-aliasing.
-            Start-Sleep -Milliseconds 140
-            $alternate = Wait-NikkePage $window 'Gear' $Cancellation -Part $part
-            $owned.Add($alternate.Frame)
-            if ([Math]::Abs($gear.RowsY[0] - $alternate.RowsY[0]) -gt 4) { throw '装备弹窗的布局在采集时发生了变化。' }
-            $gear | Add-Member -NotePropertyName AlternateFrame -NotePropertyValue $alternate.Frame
+        $role.Skills = Move-NikkePage $detail @(2088,(1069 + $offsetY)) 'Skills' $Cancellation -SameRole $signature
+        $owned.Add($role.Skills.Frame)
+        if ($OnFrame) { & $OnFrame $index 'Skills' $role.Skills.Frame.Image $role.Skills }
+        if ([NikkeCollector.Raster]::HasEmptyCollection($role.Skills.Frame.Image)) {
+            $detail = Move-NikkePage $role.Skills @(2088,(980 + $offsetY)) 'Equipment' $Cancellation -SameRole $signature
         }
-        $detail = Move-NikkePage $gear @(1565,$gear.CloseY) 'Equipment' $Cancellation -SameRole $signature
+        else {
+            $role.Collection = Move-NikkePage $role.Skills @(68,264) 'Collection' $Cancellation
+            $owned.Add($role.Collection.Frame)
+            if ($OnFrame) { & $OnFrame $index 'Collection' $role.Collection.Frame.Image $role.Collection }
+            if ($OnRole) {
+                Start-Sleep -Milliseconds 180
+                $alternate = Wait-NikkePage $window 'Collection' $Cancellation
+                $owned.Add($alternate.Frame)
+                $role.Collection | Add-Member -NotePropertyName AlternateFrame -NotePropertyValue $alternate.Frame
+            }
+            $detail = Move-NikkePage $role.Collection @(103,1358) 'Equipment' $Cancellation -SameRole $signature
+        }
         $owned.Add($detail.Frame)
+        $role.ReturnDetail = $detail
+        if ($OnFrame) { & $OnFrame $index 'Return' $detail.Frame.Image $detail }
     }
-    $role.Skills = Move-NikkePage $detail @(2088,(1069 + $offsetY)) 'Skills' $Cancellation -SameRole $signature
-    $owned.Add($role.Skills.Frame)
-    if ($OnFrame) { & $OnFrame $index 'Skills' $role.Skills.Frame.Image $role.Skills }
-    if ([NikkeCollector.Raster]::HasEmptyCollection($role.Skills.Frame.Image)) {
-        $detail = Move-NikkePage $role.Skills @(2088,(980 + $offsetY)) 'Equipment' $Cancellation -SameRole $signature
+    catch {
+        $cause = $_.Exception.GetBaseException()
+        if (-not $OnSkip -or $Cancellation.IsCancellationRequested -or $cause -is [OperationCanceledException]) { throw }
+        $name = if ($SelectedName) { $SelectedName } else { "第 $Index 名妮姬" }
+        & $OnSkip $name 'read_error' $cause.Message
+        $recovered = Restore-NikkeRoleEquipment $Detail $Cancellation
+        if (-not $recovered) { throw }
+        $owned.Add($recovered.Frame)
+        return $recovered
     }
-    else {
-        $role.Collection = Move-NikkePage $role.Skills @(68,264) 'Collection' $Cancellation
-        $owned.Add($role.Collection.Frame)
-        if ($OnFrame) { & $OnFrame $index 'Collection' $role.Collection.Frame.Image $role.Collection }
-        if ($OnRole) {
-            Start-Sleep -Milliseconds 180
-            $alternate = Wait-NikkePage $window 'Collection' $Cancellation
-            $owned.Add($alternate.Frame)
-            $role.Collection | Add-Member -NotePropertyName AlternateFrame -NotePropertyValue $alternate.Frame
-        }
-        $detail = Move-NikkePage $role.Collection @(103,1358) 'Equipment' $Cancellation -SameRole $signature
-    }
-    $owned.Add($detail.Frame)
-    $role.ReturnDetail = $detail
-    if ($OnFrame) { & $OnFrame $index 'Return' $detail.Frame.Image $detail }
     if ($OnRole) { & $OnRole $role }
     return $detail
 }

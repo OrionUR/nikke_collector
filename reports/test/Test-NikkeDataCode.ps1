@@ -90,6 +90,24 @@ if ($beforeAck.Frame.Revision -ne 1 -or $beforeAck.Frame.Records.Count -ne 2 -or
     (Read-NikkeCodeState $partialPath).Confirmed.Count) {
     throw '从未收到 ACK 时，下一次采集未按首次批次保留全部读数。'
 }
+$failurePath = Join-Path $directory 'failed-recognition.xml'
+$oldBatch = New-NikkeCodeBatch $failurePath @($records[0]) $dictionary
+$failedKey = [string]$dictionary.Roles[(Get-NikkeNameKey $records[0].name)]
+$filtered = New-NikkeCodeBatch $failurePath @($records[1]) $dictionary -FailedNames @($records[0].name)
+$filteredState = Read-NikkeCodeState $failurePath
+if ($filtered.Frame.Records.Count -ne 1 -or $filtered.Frame.Records.ContainsKey($failedKey) -or
+    $filteredState.LatestRecords[$failedKey] -cne $oldBatch.Frame.Records[$failedKey]) {
+    throw '角色识别失败时，新数据码混入该角色的旧读数，或破坏了旧的记录。'
+}
+if ((New-NikkeCodeBatch $failurePath @($records[2]) $dictionary).Frame.Records.ContainsKey($failedKey)) {
+    throw '未重新确认角色数据时，失败角色重新出现在新数据码中。'
+}
+[void](Confirm-NikkeCodeReceipt $failurePath "NK1-ACK 1 $($oldBatch.Frame.Checksum)" $dictionary.Version)
+$records[0].skills[0] = 4
+if (-not (New-NikkeCodeBatch $failurePath @($records[0]) $dictionary).Frame.Records.ContainsKey($failedKey)) {
+    throw '失败角色重新识别成功后仍被排除在数据码之外。'
+}
+$records[0].skills[0] = 1
 $legacyPath = Join-Path $directory 'legacy.xml'
 $legacy = [pscustomobject]@{ Revision = [uint32]0; Confirmed = @{}; Pending = $first.Frame }
 Export-Clixml -LiteralPath $legacyPath -InputObject $legacy -Depth 6

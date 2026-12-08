@@ -106,10 +106,10 @@ function Request-NikkeActivityScroll {
 }
 
 function Add-NikkeActivity {
-    param([string]$Message, [switch]$Update)
+    param([string]$Message, [switch]$Update, [switch]$Diagnostic)
     $row = [pscustomobject]@{ Text = $Message; IsDownload = $false }
     if ($Update) { $script:updateLines.Add($row) }
-    elseif ($script:captureLogActive) {
+    elseif ($Diagnostic -and $script:captureLogActive) {
         $script:activityLines.Add(('{0:HH:mm:ss.fff} {1}' -f [DateTimeOffset]::Now,$Message))
     }
     [void]$log.Activity.Items.Add($row)
@@ -358,13 +358,17 @@ function Show-NikkeCharacters {
     foreach ($skip in $Result.skipped) { $missed[$skip.name] = $skip.detail }
     $log.ResultRoles.ItemsSource = @(foreach ($name in $Result.requested) {
         [pscustomobject]@{
-            Label = if ($found.ContainsKey($name)) { $name } else { "$name（已跳过）" }
-            Record = $found[$name]; Detail = $missed[$name]
+            Label = if ($found.ContainsKey($name)) { $name }
+                elseif ($missed.ContainsKey($name)) { "$name（已跳过）" }
+                else { "$name（未采集）" }
+            Record = $found[$name]
+            Detail = if ($missed.ContainsKey($name)) { $missed[$name] } elseif (-not $found.ContainsKey($name)) { $Result.captureError }
         }
     })
     $log.ResultRoles.SelectedIndex = 0
     try {
-        $batch = New-NikkeCodeBatch $syncStatePath $Result.characters $dictionary
+        $failedNames = @($Result.skipped | Where-Object { $_.reason -in @('read_error','unconfirmed') } | ForEach-Object { $_.name })
+        $batch = New-NikkeCodeBatch $syncStatePath $Result.characters $dictionary -FailedNames $failedNames
         foreach ($issue in $batch.Issues) { Add-NikkeActivity $issue }
         $script:pendingReceipt = $batch.Frame
         $script:characterCode = $batch.Frame.Code
@@ -532,7 +536,7 @@ function Start-NikkeCapture {
     $ui.Progress.IsIndeterminate = -not $names.Count
     $ui.Progress.Visibility = 'Visible'
     $ui.StatusText.Text = '正在启动采集'
-    Add-NikkeActivity $ui.StatusText.Text
+    Add-NikkeActivity $ui.StatusText.Text -Diagnostic
     $noticeTitle.Text = '正在启动采集'
     $noticeProgress.Visibility = 'Collapsed'
     $script:noticeUnavailable = $false
@@ -562,7 +566,7 @@ function Start-NikkeCapture {
         $script:capturePending = $null
         $ui.Progress.IsIndeterminate = $false
         $ui.StatusText.Text = $_.Exception.GetBaseException().Message
-        Add-NikkeActivity $ui.StatusText.Text
+        Add-NikkeActivity $ui.StatusText.Text -Diagnostic
         $script:captureLogActive = $false
         Update-NikkeControls
     }
@@ -579,10 +583,16 @@ function Stop-NikkeCapture {
 $captureTimer = [Windows.Threading.DispatcherTimer]::new()
 $captureTimer.Interval = [TimeSpan]::FromMilliseconds(140)
 $captureTimer.Add_Tick({
+    $completed = $script:capturePending.IsCompleted
     $entries = $script:captureWorker.Streams.Information
     while ($script:messageIndex -lt $entries.Count) {
-        $update = $entries[$script:messageIndex].MessageData
+        $entry = $entries[$script:messageIndex]
         $script:messageIndex++
+        $update = $entry.MessageData
+        if ('NikkeDiagnostic' -in $entry.Tags) {
+            $script:activityLines.Add(('{0:HH:mm:ss.fff} {1}' -f $entry.TimeGenerated,$update))
+            continue
+        }
         if ($update.Phase) {
             $readingResources = $update.Phase -eq 'Resources'
             $ui.Progress.IsIndeterminate = $readingResources
@@ -599,7 +609,7 @@ $captureTimer.Add_Tick({
         $message = if ($update -is [string]) { $update } else { $update.Message }
         if ($message) { $ui.StatusText.Text = $message; Add-NikkeActivity $message }
     }
-    if (-not $script:capturePending.IsCompleted) {
+    if (-not $completed) {
         Update-NikkeCaptureNotice
         return
     }
@@ -625,7 +635,8 @@ $captureTimer.Add_Tick({
         }
         $ui.StatusText.Text = if ($session.Stopped) { '已停止本轮采集' }
             elseif ($session.Issues.Count) {
-                if ($session.Characters -or $session.Resources) { '部分采集完成，请查看运行日志' } else { '采集失败，请查看运行日志' }
+                if ($session.Characters.characters.Count -or $session.Resources) { '部分采集完成，请查看运行日志' }
+                else { '采集失败，请查看运行日志' }
             }
             else { '采集完成' }
         if (-not $session.Stopped -and -not $session.Issues.Count) { $ui.Progress.Value = $ui.Progress.Maximum }
@@ -633,12 +644,12 @@ $captureTimer.Add_Tick({
             $resourceProgress = if ($session.Resources) { '资源已完成' } else { '资源未完成' }
             $ui.CountText.Text = "妮姬 $script:rolesProcessed / $script:rolesRequested · $resourceProgress"
         }
-        Add-NikkeActivity $ui.StatusText.Text
+        Add-NikkeActivity $ui.StatusText.Text -Diagnostic
     }
     catch {
         $message = if ($script:captureCancellation.IsCancellationRequested) { '已停止本轮采集。' } else { $_.Exception.GetBaseException().Message }
         $ui.StatusText.Text = $message
-        Add-NikkeActivity $message
+        Add-NikkeActivity $message -Diagnostic
     }
     finally {
         $captureTimer.Stop()

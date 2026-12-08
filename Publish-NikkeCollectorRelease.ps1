@@ -5,12 +5,22 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'src\CollectorUpdates.ps1')
 Add-Type -AssemblyName System.Net.Http
 
+function Read-GiteeRelease {
+    param([string]$Uri,[hashtable]$Headers = @{ Accept = 'application/json' })
+
+    $response = Invoke-WebRequest -UseBasicParsing -Headers $Headers -TimeoutSec 20 -Uri $Uri
+    $json = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray())
+    if ($json.Trim() -ceq 'null') { return }
+    ConvertFrom-Json -InputObject $json
+}
+
 $archive = Get-Item -LiteralPath $ArchivePath
 if ($archive.PSIsContainer -or $archive.Name -cnotmatch '^NikkeCollector-v(?<version>\d+\.\d+\.\d+)-win-x64\.zip$') {
     throw '请选择 Build-NikkeCollectorRelease.ps1 生成的 Windows x64 ZIP。'
 }
 $version = [version]$Matches.version
 $tag = "$script:NikkeReleasePrefix$version"
+$title = "NIKKE 采集器 v$version"
 $checksum = Get-Item -LiteralPath "$($archive.FullName).sha256"
 $hash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
 $checksumText = [IO.File]::ReadAllText($checksum.FullName).Trim()
@@ -54,15 +64,15 @@ $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json' }
 $lookup = "$script:NikkeReleaseBase/releases/tags/$tag"
 $release = $null
 try {
-    $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -TimeoutSec 20 -Uri $lookup
+    $release = Read-GiteeRelease $lookup $headers
 }
 catch {
     if ([int]$_.Exception.Response.StatusCode -ne 404) { throw }
 }
-if ($null -eq $release -or ($release -is [string] -and $release.Trim() -ceq 'null')) {
+if ($null -eq $release) {
     $notes = '下载 Windows x64 ZIP，解压后以管理员身份运行 NikkeCollector.exe。v0.3.1 及更早版本请手动安装一次，以切换到 Gitee 更新源。'
     $releaseFields = @{
-        tag_name = $tag; target_commitish = 'main'; name = "NIKKE 采集器 v$version"; body = $notes; prerelease = $true
+        tag_name = $tag; target_commitish = 'main'; name = $title; body = $notes; prerelease = $true
     }
     $body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $releaseFields -Compress))
     $release = Invoke-RestMethod -UseBasicParsing -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 20 -Uri "$script:NikkeReleaseBase/releases"
@@ -95,7 +105,7 @@ try {
         finally { $form.Dispose() }
     }
 
-    $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -TimeoutSec 20 -Uri $lookup
+    $release = Read-GiteeRelease $lookup $headers
     $candidate = ConvertTo-NikkeCollectorRelease $release
     if (-not $candidate) { throw 'Gitee 尚未返回两个有效的发行版附件。' }
     $verifyDirectory = Join-Path $archive.DirectoryName ("verify-$([Guid]::NewGuid().ToString('N'))")
@@ -116,7 +126,7 @@ try {
     if ($release.prerelease) {
         $fields = @{
             tag_name = $tag; target_commitish = $release.target_commitish
-            name = $release.name; body = $release.body; prerelease = $false
+            name = $title; body = $release.body; prerelease = $false
         }
         $body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $fields -Compress))
         $null = Invoke-RestMethod -UseBasicParsing -Method Patch -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 20 -Uri $releaseApi
@@ -128,8 +138,9 @@ finally {
     $token = $null
 }
 
-$publicRelease = Read-NikkeReleaseApi "releases/tags/$tag" '发行版' ([Threading.CancellationToken]::None)
-if ($publicRelease.prerelease -or -not (ConvertTo-NikkeCollectorRelease $publicRelease)) {
+$publicRelease = Read-GiteeRelease $lookup
+if ($publicRelease.prerelease -or $publicRelease.name -cne $title -or $publicRelease.body -cne $release.body -or
+    -not (ConvertTo-NikkeCollectorRelease $publicRelease)) {
     throw '公开 Release 验证失败。'
 }
 "https://gitee.com/$script:NikkeReleaseRepository/releases/tag/$tag"

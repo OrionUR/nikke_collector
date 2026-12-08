@@ -32,21 +32,71 @@ function Remove-NikkeDiagnosticRun {
 function Write-NikkeDiagnosticFrame {
     param($State,$Frame,[string]$Page,[switch]$Failure,[string]$Detail)
     if (-not $State -or $State.WriteFailed) { return }
+    $slot = if ($Failure) { 'FailureFrame' } else { 'ContextFrame' }
     try {
-        $State.Sequence++
-        $label = $Page -replace '[^\p{L}\p{N}-]', '-'
-        $extension = if ($Failure) { 'png' } else { 'jpg' }
-        $format = if ($Failure) { [Drawing.Imaging.ImageFormat]::Png } else { [Drawing.Imaging.ImageFormat]::Jpeg }
-        $filename = '{0:D5}-{1}-{2:HHmmssfff}-{3}x{4}.{5}' -f
-            $State.Sequence,$label,[DateTimeOffset]::Now,$Frame.Client.Width,$Frame.Client.Height,$extension
-        $Frame.Image.Save((Join-Path $State.Directory $filename),$format)
-        if ($Detail) {
-            Write-Information -MessageData "$label。$Detail 截图 $filename。" -InformationAction Continue
+        $previous = $State[$slot]
+        $State[$slot] = [pscustomobject]@{
+            Image = $Frame.Image.Clone(); Source = $Frame; Page = $Page
+            Client = $Frame.Client; Captured = [DateTimeOffset]::Now; Detail = $Detail
         }
+        if ($previous) { $previous.Image.Dispose() }
     }
     catch {
         $State.WriteFailed = $true
-        Write-Information -MessageData "无法保存诊断截图。$($_.Exception.GetBaseException().Message)" -InformationAction Continue
+        Write-Information -Tags 'NikkeDiagnostic' -MessageData "无法暂存诊断截图。$($_.Exception.GetBaseException().Message)" -InformationAction Continue
+    }
+}
+
+function Complete-NikkeDiagnosticScope {
+    param($State, [string]$Failure)
+    if (-not $State) { return }
+    $context = $State.ContextFrame
+    $failed = $State.FailureFrame
+    $State.ContextFrame = $State.FailureFrame = $null
+    try {
+        if (-not $Failure) { return }
+        $detail = if ($failed) { $failed.Detail }
+        $files = [Collections.Generic.List[string]]::new()
+        $saveError = ''
+        try {
+            $original = if ($failed) { $failed } else { $context }
+            if ($original) { [void][IO.Directory]::CreateDirectory($State.Directory) }
+            foreach ($frame in $original,$context) {
+                if (-not $frame -or ($files.Count -and [object]::ReferenceEquals($frame.Source,$original.Source))) { continue }
+                $lossless = [object]::ReferenceEquals($frame,$original)
+                $label = $frame.Page -replace '[^\p{L}\p{N}-]', '-'
+                $extension = if ($lossless) { 'png' } else { 'jpg' }
+                $State.Sequence++
+                $filename = '{0:D5}-{1}-{2:HHmmssfff}-{3}x{4}.{5}' -f
+                    $State.Sequence,$label,$frame.Captured,$frame.Client.Width,$frame.Client.Height,$extension
+                $path = Join-Path $State.Directory $filename
+                if ($lossless) { $frame.Image.Save($path, [Drawing.Imaging.ImageFormat]::Png) }
+                else {
+                    $width = [Math]::Min(1280, $frame.Image.Width)
+                    $height = [Math]::Max(1, [int][Math]::Round($frame.Image.Height * $width / $frame.Image.Width))
+                    $preview = [Drawing.Bitmap]::new($frame.Image,$width,$height)
+                    try { $preview.Save($path, [Drawing.Imaging.ImageFormat]::Jpeg) }
+                    finally { $preview.Dispose() }
+                }
+                $files.Add($filename)
+            }
+        }
+        catch { $saveError = "保存截图失败。$($_.Exception.GetBaseException().Message)" }
+        $photos = if ($files.Count) { "截图 $($files -join '、')。" }
+        $message = (@($State.Subject,$Failure,$detail,$photos,$saveError) | Where-Object { $_ }) -join ' '
+        Write-Information -Tags 'NikkeDiagnostic' -MessageData $message -InformationAction Continue
+    }
+    finally {
+        if ($context) { $context.Image.Dispose() }
+        if ($failed) { $failed.Image.Dispose() }
+    }
+}
+
+function Start-NikkeDiagnosticScope {
+    param($State, [string]$Subject)
+    if ($State) {
+        Complete-NikkeDiagnosticScope $State
+        $State.Subject = $Subject
     }
 }
 
@@ -69,7 +119,7 @@ function Save-NikkeDiagnosticArchive {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $temporary = Join-Path ([IO.Path]::GetDirectoryName($target)) ('nikke-archive-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
-        [IO.Compression.ZipFile]::CreateFromDirectory($Run.Directory,$temporary,[IO.Compression.CompressionLevel]::Fastest,$false)
+        [IO.Compression.ZipFile]::CreateFromDirectory($Run.Directory,$temporary,[IO.Compression.CompressionLevel]::Optimal,$false)
         if ([IO.File]::Exists($target)) { [IO.File]::Replace($temporary,$target,[NullString]::Value) }
         else { [IO.File]::Move($temporary,$target) }
     }

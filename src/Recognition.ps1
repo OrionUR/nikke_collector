@@ -427,11 +427,14 @@ function Read-NikkeGearLevel {
 
 function Read-NikkeSkills {
     param([System.Drawing.Bitmap]$Image, [int]$OffsetY)
+    $index = 0
     foreach ($area in $script:SkillAreas) {
+        $index++
         $rectangle = [Drawing.Rectangle]::new($area[0],($area[1] + $OffsetY),$area[2],$area[3])
         $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, $rectangle, 'White'))
-        $number = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.skills })
-        if ($number -notmatch '^(?:[1-9]|10)$') { throw "无法确认技能等级（$number）。" }
+        try { $number = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.skills }) }
+        catch { throw "第 $index 个技能。$($_.Exception.GetBaseException().Message)" }
+        if ($number -notmatch '^(?:[1-9]|10)$') { throw "无法确认第 $index 个技能等级（$number）。" }
         [int]$number
     }
 }
@@ -486,46 +489,66 @@ function Read-NikkeCollection {
 
 function Read-NikkeRecord {
     param($Role, [Threading.CancellationToken]$Cancellation)
-    $name = if ($Role.Name) { $Role.Name } else { Read-NikkeRoleName $Role $Cancellation }
-    $stars = Read-NikkeStarLevel $Role.Detail.Frame.Image
-    $gear = [ordered]@{}
-    $gearLevels = [ordered]@{}
-    foreach ($part in $Role.Gear.Keys) {
-        $observation = $Role.Gear[$part]
-        if ($null -ne $observation) {
-            try { $gearLevels[$part] = Read-NikkeGearLevel $Role $part }
-            catch { throw "${name}的${part}装备等级读取失败。$($_.Exception.Message)" }
-        }
-        if ($null -eq $observation -or -not $observation.RowsY.Count) {
-            $gear[$part] = @($null, $null, $null)
-            continue
-        }
-        $rows = [Collections.Generic.List[object]]::new()
-        foreach ($center in $observation.RowsY) {
-            try {
+    $name = $Role.Name
+    $stage = '姓名'
+    $evidence = $Role.Detail.Frame
+    try {
+        if (-not $name) { $name = Read-NikkeRoleName $Role $Cancellation }
+        $stage = '星级'
+        $stars = Read-NikkeStarLevel $Role.Detail.Frame.Image
+        $gear = [ordered]@{}
+        $gearLevels = [ordered]@{}
+        foreach ($part in $Role.Gear.Keys) {
+            $observation = $Role.Gear[$part]
+            if ($null -ne $observation) {
+                $stage = "$($part)装备等级"
+                $evidence = if ($Role.ReturnDetail) { $Role.ReturnDetail.Frame } else { $Role.Detail.Frame }
+                $gearLevels[$part] = Read-NikkeGearLevel $Role $part
+            }
+            if ($null -eq $observation -or -not $observation.RowsY.Count) {
+                $gear[$part] = @($null, $null, $null)
+                continue
+            }
+            $rows = [Collections.Generic.List[object]]::new()
+            foreach ($center in $observation.RowsY) {
+                $stage = "$part 第 $($rows.Count + 1) 条词条"
+                $evidence = if ($observation.AlternateFrame) { $observation.AlternateFrame } else { $observation.Frame }
                 $rows.Add((Read-NikkeGearRow $observation $center))
             }
+            $gear[$part] = $rows.ToArray()
+        }
+        $collection = $null
+        if ($Role.Collection) {
+            $stage = '收藏品'
+            $evidence = $Role.Collection.Frame
+            try { $collection = Read-NikkeCollection $Role.Collection.Frame.Image }
             catch {
-                throw "$name 的${part}第 $($rows.Count + 1) 条词条读取失败。$($_.Exception.Message)"
+                if (-not $Role.Collection.AlternateFrame) { throw }
+                $evidence = $Role.Collection.AlternateFrame
+                $collection = Read-NikkeCollection $evidence.Image
             }
         }
-        $gear[$part] = $rows.ToArray()
-    }
-    $collection = $null
-    if ($Role.Collection) {
-        try { $collection = Read-NikkeCollection $Role.Collection.Frame.Image }
-        catch {
-            if (-not $Role.Collection.AlternateFrame) { throw }
-            $collection = Read-NikkeCollection $Role.Collection.AlternateFrame.Image
+        $stage = '技能等级'
+        $evidence = $Role.Skills.Frame
+        $skills = @(Read-NikkeSkills $Role.Skills.Frame.Image $Role.Skills.OffsetY)
+        return [ordered]@{
+            name = $name
+            starDisplay = $stars.Display
+            stars = $stars.Stars
+            skills = $skills
+            collection = $collection
+            gear = $gear
+            gearLevels = $gearLevels
         }
     }
-    return [ordered]@{
-        name = $name
-        starDisplay = $stars.Display
-        stars = $stars.Stars
-        skills = @(Read-NikkeSkills $Role.Skills.Frame.Image $Role.Skills.OffsetY)
-        collection = $collection
-        gear = $gear
-        gearLevels = $gearLevels
+    catch {
+        $cause = $_.Exception.GetBaseException()
+        if ($Cancellation.IsCancellationRequested -or $cause -is [OperationCanceledException]) { throw }
+        if ($script:NikkeCaptureDiagnostics -and $evidence) {
+            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$stage" -Failure
+        }
+        $failure = [FormatException]::new("$($stage)读取失败。$($cause.Message)")
+        if ($name) { $failure.Data['NikkeRoleName'] = $name }
+        throw $failure
     }
 }

@@ -33,6 +33,16 @@
             })
             if ($output.Count -ne 1) { throw '采集流程未返回完整结果。' }
             $results[$phase] = $output[0]
+            if ($phase -eq 'Characters') {
+                foreach ($skip in $results.Characters.skipped) {
+                    if ($skip.reason -in @('read_error','unconfirmed')) {
+                        $issues.Add("妮姬「$($skip.name)」识别失败。$($skip.detail)")
+                    }
+                }
+                if ($results.Characters.captureError) {
+                    $issues.Add("妮姬采集提前结束。$($results.Characters.captureError)")
+                }
+            }
         }
         catch {
             $cause = $_.Exception.GetBaseException()
@@ -41,6 +51,7 @@
                 break
             }
             $issues.Add("${label}采集失败。$($cause.Message)")
+            if ($phase -eq 'Resources') { break }
         }
     }
     $results.Issues = $issues.ToArray()

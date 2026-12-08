@@ -17,17 +17,32 @@ $script:NikkeRateDigits = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'res
     ConvertFrom-Json
 
 function Get-NikkeResourcePage {
-    param([Drawing.Bitmap]$Image, [string]$Expected)
+    param([Drawing.Bitmap]$Image, [string]$Expected, [ref]$FailureDetail)
     switch ($Expected) {
         'ResourceLobby' {
-            if ([NikkeCollector.ResourceVision]::HasLobbyUnderline($Image) -and
-                ((Read-NikkeText $Image @(1792,949,114,59) 4 Light) -eq '方舟' -or
-                 (Read-NikkeText $Image @(1792,949,114,59) 4) -eq '方舟') -and
-                ((Read-NikkeText $Image @(1377,1369,95,35) 4) -eq '物品栏' -or
-                 (Read-NikkeText $Image @(1377,1369,95,35) 3 Dark) -eq '物品栏' -or
-                 (Read-NikkeText $Image @(1362,1370,115,32) 4) -eq '物品栏')) {
+            if (-not [NikkeCollector.ResourceVision]::HasLobbyUnderline($Image)) {
+                if ($null -ne $FailureDetail) { $FailureDetail.Value = '大厅底部的选中标志未通过校验。' }
+                return
+            }
+            $arkReads = ''
+            if (-not (Test-NikkeLobbyArk $Image ([ref]$arkReads))) {
+                if ($null -ne $FailureDetail) { $FailureDetail.Value = "大厅「方舟」校验失败。OCR $arkReads。" }
+                return
+            }
+            $reads = [Collections.Generic.List[string]]::new()
+            foreach ($mode in @(,@(@(1377,1369,95,35),4,'Original') +
+                                 ,@(@(1377,1369,95,35),3,'Dark') +
+                                 ,@(@(1362,1370,115,32),4,'Original'))) {
+                $read = Read-NikkeText $Image $mode[0] $mode[1] $mode[2]
+                if ($read -ceq '物品栏') { return [pscustomobject]@{ Page = $Expected } }
+                $reads.Add("「$read」")
+            }
+            $tight = Read-NikkeText $Image @(1377,1375,90,30) 4
+            if ($tight -cmatch '^物品栏\p{P}*$') {
                 return [pscustomobject]@{ Page = $Expected }
             }
+            $reads.Add("「$tight」")
+            if ($null -ne $FailureDetail) { $FailureDetail.Value = "大厅「物品栏」校验失败。OCR $($reads -join ' / ')。" }
         }
         'Outpost' {
             $banner = $Image.GetPixel(1551,184)
@@ -227,6 +242,35 @@ function Test-NikkeInventoryRowsOverlap {
     return $false
 }
 
+function Read-NikkeResourcePageData {
+    param($Page, [Threading.CancellationToken]$Cancellation, [scriptblock]$Read)
+    try { return & $Read $Page }
+    catch {
+        $first = $_.Exception.GetBaseException()
+        if ($first -is [OperationCanceledException]) { throw }
+        Assert-NikkeRunning $Cancellation
+        $retry = $null
+        $evidence = $Page.Frame
+        try {
+            $retry = Wait-NikkePage $Page.Frame.Window $Page.Page $Cancellation -SameRole $Page.Signature -Quick -NoDiagnostic
+            if (-not $retry -or $retry.Frame.Client -ne $Page.Frame.Client -or $retry.CloseY -ne $Page.CloseY) {
+                throw "$($first.Message) 重试时无法确认原读取页面。"
+            }
+            $evidence = $retry.Frame
+            return & $Read $retry
+        }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($script:NikkeCaptureDiagnostics -and -not $Cancellation.IsCancellationRequested -and $cause -isnot [OperationCanceledException]) {
+                $detail = if ($retry -and $first.Message -ne $cause.Message) { "首次读取。$($first.Message)" }
+                Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$($Page.Page)" -Failure -Detail $detail
+            }
+            throw
+        }
+        finally { if ($retry) { $retry.Frame.Dispose() } }
+    }
+}
+
 function Read-NikkeInventoryTab {
     param($Page, [object[]]$Profiles, [Threading.CancellationToken]$Cancellation)
     $tab = $Page.Page
@@ -272,26 +316,29 @@ function Read-NikkeInventoryTab {
             foreach ($candidate in $candidates) {
                 $detail = Open-NikkeInventoryCard $current $candidate.Card $Cancellation
                 try {
-                    $record = Read-NikkeInventoryDetail $detail -RequireResource -Materials:$isMaterials
-                    $kind = Get-NikkeResourceKind $record.Name -Materials:$isMaterials
-                    if (-not $kind -and $candidate.Kind) {
-                        throw "相近的资源图标未能通过详情确认（$($record.Name)）。"
-                    }
-                    if ($kind) {
+                    $item = Read-NikkeResourcePageData $detail $Cancellation {
+                        param($observed)
+                        $record = Read-NikkeInventoryDetail $observed -RequireResource -Materials:$isMaterials
+                        $kind = Get-NikkeResourceKind $record.Name -Materials:$isMaterials
+                        if (-not $kind) {
+                            if ($candidate.Kind) { throw "相近的资源图标未能通过详情确认（$($record.Name)）。" }
+                            return
+                        }
                         $hours = $candidate.Hours
                         if ($kind -eq 'growthSet') {
                             $hours = [int]([regex]::Match($record.Name, '(?i)\d+(?=H$)').Value)
                         }
                         elseif ($kind -in $script:NikkeTimedBoxes -and -not $hours) {
-                            $hours = Read-NikkeBoxHours $detail.Frame.Image @(1263,($detail.CloseY + 83),68,29) -KnownBox
+                            $hours = Read-NikkeBoxHours $observed.Frame.Image @(1263,($observed.CloseY + 83),68,29) -KnownBox
                         }
                         $key = "$kind/$hours"
                         $name = if ($isMaterials) { $script:NikkeMaterialNames[$kind] } else { $script:NikkeBoxNames[$kind] }
                         if ($items.Contains($key) -and $items[$key].quantity -ne $record.Quantity) {
                             throw "$name 的两个相同规格库存读数不一致。"
                         }
-                        $items[$key] = [pscustomobject]@{ kind = $kind; name = $name; hours = $hours; quantity = $record.Quantity }
+                        [pscustomobject]@{ kind = $kind; name = $name; hours = $hours; quantity = $record.Quantity }
                     }
+                    if ($item) { $items["$($item.kind)/$($item.hours)"] = $item }
                     $next = Close-NikkeInventoryCard $detail $tab $Cancellation
                     $current.Frame.Dispose()
                     $current = $next
@@ -322,10 +369,13 @@ function Invoke-NikkeAccountCapture {
     $profiles = Get-NikkeInventoryProfiles
     $window = Wait-NikkeForegroundGame $Cancellation
     & $OnProgress '已识别前台 NIKKE，正在打开防御前哨基地'
-    $page = Wait-NikkePage $window 'ResourceLobby' $Cancellation
+    $page = Wait-NikkePage $window 'ResourceLobby' $Cancellation -TimeoutSeconds 30
     try {
         $page = Move-NikkeAccountPage $page @(715,1196) 'Outpost' $Cancellation
-        $outpost = Read-NikkeOutpostRates $page.Frame.Image
+        $outpost = Read-NikkeResourcePageData $page $Cancellation {
+            param($observed)
+            Read-NikkeOutpostRates $observed.Frame.Image
+        }
         $page = Move-NikkeAccountPage $page @(1602,176) 'ResourceLobby' $Cancellation
 
         & $OnProgress '正在读取物品栏的消耗和材料'
@@ -342,7 +392,10 @@ function Invoke-NikkeAccountCapture {
         if ($page.SearchOpen) { $page = Move-NikkeAccountPage $page @(939,292) 'PlainList' $Cancellation }
         Start-Sleep -Milliseconds 2000
         $page = Move-NikkeAccountPage $page @(185,536) 'Equipment' $Cancellation
-        $level = Read-NikkeSynchronizerLevel $page.Frame.Image
+        $level = Read-NikkeResourcePageData $page $Cancellation {
+            param($observed)
+            Read-NikkeSynchronizerLevel $observed.Frame.Image
+        }
         $page = Move-NikkeAccountPage $page @(220,1355) 'ResourceLobby' $Cancellation
         Assert-NikkeRunning $Cancellation
         return [pscustomobject]@{

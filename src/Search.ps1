@@ -211,6 +211,7 @@ function Invoke-NikkeSelectedNavigation {
 
     for ($index = 0; $index -lt $Names.Count; $index++) {
         $name = $Names[$index]
+        if ($script:NikkeCaptureDiagnostics) { Start-NikkeDiagnosticScope $script:NikkeCaptureDiagnostics "妮姬「$name」" }
         & $OnProgress $index "正在搜索 $name"
         try { $result = Find-NikkeSearchHits $window $name $Cancellation }
         catch [FormatException] {
@@ -218,9 +219,17 @@ function Invoke-NikkeSelectedNavigation {
             & $OnProgress ($index + 1) "已处理 $($index + 1) / $($Names.Count) 名"
             continue
         }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            if (-not $Cancellation.IsCancellationRequested -and $cause -isnot [OperationCanceledException]) {
+                & $OnSkip $name 'unconfirmed' $cause.Message
+            }
+            throw
+        }
+        $handled = $false
         try {
-            $collected = $false
             $uncertain = $result.MoreCards
+            $identityIssue = '搜索有结果，角色身份未能确认。'
             for ($cardIndex = 0; $cardIndex -lt $result.Cards.Count; $cardIndex++) {
                 $card = $result.Cards[$cardIndex]
                 if ($cardIndex -gt 0) {
@@ -230,6 +239,10 @@ function Invoke-NikkeSelectedNavigation {
                     try {
                         if (-not (Test-NikkeSearchText $current.Frame.Image $name)) {
                             $uncertain = $true
+                            if ($script:NikkeCaptureDiagnostics) {
+                                Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $current.Frame 'SearchQueryChanged' -Failure
+                            }
+                            $identityIssue = '重新确认搜索结果时，无法确认搜索框中的角色名称。'
                             break
                         }
                     }
@@ -246,27 +259,39 @@ function Invoke-NikkeSelectedNavigation {
                     }
                     catch [FormatException] {
                         $uncertain = $true
+                        $identityIssue = $_.Exception.Message
+                        if ($script:NikkeCaptureDiagnostics) {
+                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure
+                        }
                     }
                     if ($observed -and (Get-NikkeNameKey $observed) -ceq (Get-NikkeNameKey $name)) {
                         & $OnProgress $index "正在采集 $name"
-                        $detail = Invoke-NikkeRolePages $detail ($index + 1) $Cancellation $ownedFrames $OnRole -SelectedName $name
-                        $collected = $true
+                        $handled = $true
+                        $detail = Invoke-NikkeRolePages $detail ($index + 1) $Cancellation $ownedFrames $OnRole -SelectedName $name -OnSkip $OnSkip
                     }
                     $returned = Move-NikkePage $detail @(102,1358) 'Search' $Cancellation
                     $returned.Frame.Dispose()
                 }
                 finally { foreach ($frame in $ownedFrames) { $frame.Dispose() } }
-                if ($collected) { break }
+                if ($handled) { break }
             }
-            if (-not $collected) {
-                if ($uncertain) { & $OnSkip $name 'unconfirmed' '搜索有结果，角色身份未能确认。' }
+            if (-not $handled) {
+                if ($uncertain) { & $OnSkip $name 'unconfirmed' $identityIssue }
                 else { & $OnSkip $name 'not_in_roster' '已拥有列表中未找到该角色名称。' }
             }
+        }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            if (-not $handled -and -not $Cancellation.IsCancellationRequested -and $cause -isnot [OperationCanceledException]) {
+                & $OnSkip $name 'unconfirmed' $cause.Message
+            }
+            throw
         }
         finally { $result.Frame.Dispose() }
         & $OnProgress ($index + 1) "已处理 $($index + 1) / $($Names.Count) 名"
     }
 
+    if ($script:NikkeCaptureDiagnostics) { Start-NikkeDiagnosticScope $script:NikkeCaptureDiagnostics '从妮姬列表返回大厅' }
     $search = Wait-NikkePage $window 'Search' $Cancellation
     try {
         $plainList = Move-NikkePage $search @(939,292) 'PlainList' $Cancellation
