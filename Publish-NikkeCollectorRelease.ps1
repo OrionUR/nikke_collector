@@ -5,13 +5,160 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'src\CollectorUpdates.ps1')
 Add-Type -AssemblyName System.Net.Http
 
-function Read-GiteeRelease {
-    param([string]$Uri,[hashtable]$Headers = @{ Accept = 'application/json' })
+function Get-NikkePublishToken {
+    param($Source)
+    if ($Source.Name -ceq 'Gitee') { $token = $env:GITEE_TOKEN }
+    else { $token = if ($env:GH_TOKEN) { $env:GH_TOKEN } else { $env:GITHUB_TOKEN } }
+    if ($token) { return $token }
 
-    $response = Invoke-WebRequest -UseBasicParsing -Headers $Headers -TimeoutSec 20 -Uri $Uri
+    $previousPrompt = $env:GIT_TERMINAL_PROMPT
+    try {
+        $env:GIT_TERMINAL_PROMPT = '0'
+        $hostName = ([Uri]$Source.Web).Host
+        $account = $Source.Repository.Split('/')[0]
+        $context = @('protocol=https',"host=$hostName","username=$account","path=$($Source.Repository).git",'','') -join [Environment]::NewLine
+        $line = & {
+            $ErrorActionPreference = 'Continue'
+            $context | git -c credential.interactive=false credential fill 2>$null |
+                Where-Object { $_ -clike 'password=*' } | Select-Object -First 1
+        }
+        if ($line) { return $line.Substring('password='.Length) }
+    }
+    finally { $env:GIT_TERMINAL_PROMPT = $previousPrompt }
+    throw "缺少 $($Source.Name) 的发布凭据。"
+}
+
+function Sync-NikkeReleaseRefs {
+    param($Source,[string]$Commit,[string]$TagRef)
+    $remote = "$($Source.Web).git"
+    git -C $PSScriptRoot -c http.sslBackend=openssl push --atomic $remote "${Commit}:refs/heads/main" "${TagRef}:$TagRef" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw '提交和版本标签推送失败。' }
+    $refs = @(git -C $PSScriptRoot -c http.sslBackend=openssl ls-remote $remote refs/heads/main $TagRef "$TagRef^{}")
+    $head = $Commit + [char]9 + 'refs/heads/main'
+    $tag = $Commit + [char]9 + $TagRef
+    if ($LASTEXITCODE -ne 0 -or $head -cnotin $refs -or ($tag -cnotin $refs -and "$tag^{}" -cnotin $refs)) {
+        throw '远端 main 和版本标签尚未指向本地发布提交。'
+    }
+}
+
+function Read-NikkePublishedRelease {
+    param([string]$Uri,[hashtable]$Headers)
+    $response = Invoke-WebRequest -UseBasicParsing -UserAgent 'NikkeCollector' -Headers $Headers -TimeoutSec 20 -Uri $Uri
     $json = [Text.Encoding]::UTF8.GetString($response.RawContentStream.ToArray())
-    if ($json.Trim() -ceq 'null') { return }
-    ConvertFrom-Json -InputObject $json
+    if ($json.Trim() -cne 'null') { ConvertFrom-Json -InputObject $json }
+}
+
+function Send-NikkeReleaseAsset {
+    param($Source,[long]$ReleaseId,$File,[Net.Http.HttpClient]$Client)
+    $content = [Net.Http.StreamContent]::new([IO.File]::OpenRead($File.FullName))
+    $form = $null
+    try {
+        if ($Source.Name -ceq 'Gitee') {
+            $form = [Net.Http.MultipartFormDataContent]::new()
+            $form.Add($content, 'file', $File.Name)
+            $upload = $form
+            $uri = "$($Source.Api)/releases/$ReleaseId/attach_files"
+        }
+        else {
+            $content.Headers.ContentType = [Net.Http.Headers.MediaTypeHeaderValue]::new('application/octet-stream')
+            $upload = $content
+            $assetName = [Uri]::EscapeDataString($File.Name)
+            $uri = "https://uploads.github.com/repos/$($Source.Repository)/releases/$ReleaseId/assets?name=$assetName"
+        }
+        $response = $Client.PostAsync($uri, $upload).GetAwaiter().GetResult()
+        try {
+            if (-not $response.IsSuccessStatusCode) {
+                throw "上传 $($File.Name) 失败，HTTP $([int]$response.StatusCode)。"
+            }
+        }
+        finally { $response.Dispose() }
+    }
+    finally {
+        if ($form) { $form.Dispose() }
+        $content.Dispose()
+    }
+}
+
+function Publish-NikkeReleaseToSource {
+    param($Source,$Archive,$Checksum,[string]$Hash,[string]$Tag,[string]$Title)
+    $token = Get-NikkePublishToken $Source
+    $publicHeaders = @{ Accept = 'application/json' }
+    if ($Source.Name -ceq 'GitHub') {
+        $publicHeaders.Accept = 'application/vnd.github+json'
+        $publicHeaders['X-GitHub-Api-Version'] = '2026-03-10'
+    }
+    $headers = $publicHeaders.Clone()
+    $headers.Authorization = "Bearer $token"
+    $lookup = "$($Source.Api)/releases/tags/$Tag"
+    $release = $null
+    try { $release = Read-NikkePublishedRelease $lookup $headers }
+    catch { if ([int]$_.Exception.Response.StatusCode -ne 404) { throw } }
+
+    if (-not $release) {
+        $fields = @{
+            tag_name = $Tag; target_commitish = 'main'; name = $Title; prerelease = $true
+            body = '下载 Windows x64 ZIP，解压后以管理员身份运行 NikkeCollector.exe。'
+        }
+        $body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $fields -Compress))
+        $release = Invoke-RestMethod -UseBasicParsing -UserAgent 'NikkeCollector' -Method Post -Headers $headers `
+            -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 20 -Uri "$($Source.Api)/releases"
+    }
+    if ($release.tag_name -cne $Tag -or [long]$release.id -le 0 -or $release.draft) {
+        throw "发行版 $Tag 的标签、编号或公开状态不符。"
+    }
+
+    $client = [Net.Http.HttpClient]::new()
+    $client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$token)
+    $client.DefaultRequestHeaders.UserAgent.ParseAdd('NikkeCollector')
+    if ($Source.Name -ceq 'GitHub') {
+        $client.DefaultRequestHeaders.Add('X-GitHub-Api-Version',$publicHeaders['X-GitHub-Api-Version'])
+    }
+    $client.Timeout = [TimeSpan]::FromMinutes(10)
+    try {
+        foreach ($file in $Archive,$Checksum) {
+            $attached = @($release.assets | Where-Object name -CEQ $file.Name)
+            if ($attached.Count -gt 1) { throw "发行版包含重名附件 $($file.Name)。" }
+            if ($attached.Count -eq 1) { continue }
+            if (-not $release.prerelease) { throw "正式发行版缺少 $($file.Name)。" }
+            Send-NikkeReleaseAsset $Source $release.id $file $client
+        }
+    }
+    finally { $client.Dispose() }
+
+    $release = Read-NikkePublishedRelease $lookup $publicHeaders
+    $candidate = ConvertTo-NikkeCollectorRelease $Source $release
+    if (-not $candidate -or $release.tag_name -cne $Tag -or $release.draft) {
+        throw '公开发行版尚未返回两个有效附件。'
+    }
+    $verifyDirectory = Join-Path $Archive.DirectoryName ("verify-$([Guid]::NewGuid().ToString('N'))")
+    try {
+        $download = Save-NikkeCollectorRelease $candidate $verifyDirectory ([Threading.CancellationToken]::None)
+        if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ine $Hash) {
+            throw '公开附件的 SHA-256 与本地程序包不同。'
+        }
+    }
+    finally {
+        foreach ($name in $Archive.Name,$Checksum.Name,"$($Archive.Name).part") {
+            $path = Join-Path $verifyDirectory $name
+            if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+        }
+        if ([IO.Directory]::Exists($verifyDirectory)) { [IO.Directory]::Delete($verifyDirectory,$false) }
+    }
+    if ($release.prerelease) {
+        $fields = @{
+            tag_name = $Tag; target_commitish = $release.target_commitish
+            name = $Title; body = $release.body; prerelease = $false
+        }
+        $body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $fields -Compress))
+        $null = Invoke-RestMethod -UseBasicParsing -UserAgent 'NikkeCollector' -Method Patch -Headers $headers `
+            -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 20 -Uri "$($Source.Api)/releases/$($release.id)"
+    }
+    $publicRelease = Read-NikkePublishedRelease $lookup $publicHeaders
+    if ($publicRelease.prerelease -or $publicRelease.draft -or $publicRelease.name -cne $Title -or
+        $publicRelease.body -cne $release.body -or -not (ConvertTo-NikkeCollectorRelease $Source $publicRelease)) {
+        throw '正式发行版的公开附件验证失败。'
+    }
+    "$($Source.Web)/releases/tag/$Tag"
 }
 
 $archive = Get-Item -LiteralPath $ArchivePath
@@ -32,115 +179,20 @@ if ($checksumText -cnotmatch '^(?<hash>[a-f0-9A-F]{64})\s+\*?(?<file>[^\r\n]+)$'
 $tagRef = "refs/tags/$tag"
 $commit = git -C $PSScriptRoot rev-parse --verify ($tagRef + '^{commit}')
 if ($LASTEXITCODE -ne 0) { throw "找不到本地发布标签 $tag。" }
-$remote = "https://gitee.com/$script:NikkeReleaseRepository.git"
-$remoteTags = @(git -C $PSScriptRoot -c http.sslBackend=openssl ls-remote --tags $remote $tagRef "$tagRef^{}")
-if ($LASTEXITCODE -ne 0 -or
-    (($commit + [char]9 + $tagRef) -cnotin $remoteTags -and ($commit + [char]9 + "$tagRef^{}") -cnotin $remoteTags)) {
-    throw "请先将指向 $commit 的 $tag 推送到 Gitee。"
-}
+$head = git -C $PSScriptRoot rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0 -or $head -cne $commit) { throw "当前检出需与 $tag 指向同一个提交。" }
 
-$token = $env:GITEE_TOKEN
-if (-not $token) {
-    $previousPrompt = $env:GIT_TERMINAL_PROMPT
+$pushed = [Collections.Generic.List[object]]::new()
+$failures = [Collections.Generic.List[string]]::new()
+foreach ($source in $script:NikkeReleaseSources.Values) {
     try {
-        $env:GIT_TERMINAL_PROMPT = '0'
-        $account = $script:NikkeReleaseRepository.Split('/')[0]
-        $context = @('protocol=https','host=gitee.com',"username=$account",'','') -join [Environment]::NewLine
-        $passwordLine = & {
-            $ErrorActionPreference = 'Continue'
-            $context | git -c credential.interactive=false credential fill 2>$null |
-                Where-Object { $_ -clike 'password=*' } | Select-Object -First 1
-        }
-        if ($passwordLine) { $token = $passwordLine.Substring('password='.Length) }
+        Sync-NikkeReleaseRefs $source $commit $tagRef
+        $pushed.Add($source)
     }
-    finally {
-        $passwordLine = $null
-        $env:GIT_TERMINAL_PROMPT = $previousPrompt
-    }
+    catch { $failures.Add("$($source.Name) $($_.Exception.GetBaseException().Message)") }
 }
-if (-not $token) { throw '未找到 Gitee 私人令牌。请配置 Windows Git 凭据或 GITEE_TOKEN。' }
-
-$headers = @{ Authorization = "Bearer $token"; Accept = 'application/json' }
-$lookup = "$script:NikkeReleaseBase/releases/tags/$tag"
-$release = $null
-try {
-    $release = Read-GiteeRelease $lookup $headers
+foreach ($source in $pushed) {
+    try { Publish-NikkeReleaseToSource $source $archive $checksum $hash $tag $title }
+    catch { $failures.Add("$($source.Name) $($_.Exception.GetBaseException().Message)") }
 }
-catch {
-    if ([int]$_.Exception.Response.StatusCode -ne 404) { throw }
-}
-if ($null -eq $release) {
-    $notes = '下载 Windows x64 ZIP，解压后以管理员身份运行 NikkeCollector.exe。v0.3.1 及更早版本请手动安装一次，以切换到 Gitee 更新源。'
-    $releaseFields = @{
-        tag_name = $tag; target_commitish = 'main'; name = $title; body = $notes; prerelease = $true
-    }
-    $body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $releaseFields -Compress))
-    $release = Invoke-RestMethod -UseBasicParsing -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 20 -Uri "$script:NikkeReleaseBase/releases"
-}
-if ($release.tag_name -cne $tag -or [long]$release.id -le 0) { throw "Gitee 未返回预期的发行版 $tag。" }
-
-$releaseApi = "$script:NikkeReleaseBase/releases/$($release.id)"
-$client = [Net.Http.HttpClient]::new()
-$client.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$token)
-$client.Timeout = [TimeSpan]::FromMinutes(10)
-try {
-    foreach ($file in $archive,$checksum) {
-        $attached = @($release.assets | Where-Object name -CEQ $file.Name)
-        if ($attached.Count -gt 1) { throw "Gitee Release 包含重名附件 $($file.Name)。" }
-        if ($attached.Count -eq 1) { continue }
-        if (-not $release.prerelease) { throw "正式 Release 缺少 $($file.Name)，请检查该发行版。" }
-
-        $form = [Net.Http.MultipartFormDataContent]::new()
-        try {
-            $content = [Net.Http.StreamContent]::new([IO.File]::OpenRead($file.FullName))
-            $form.Add($content, 'file', $file.Name)
-            $response = $client.PostAsync("$releaseApi/attach_files", $form).GetAwaiter().GetResult()
-            try {
-                if (-not $response.IsSuccessStatusCode) {
-                    throw "上传 $($file.Name) 失败。Gitee 返回 HTTP $([int]$response.StatusCode)。"
-                }
-            }
-            finally { $response.Dispose() }
-        }
-        finally { $form.Dispose() }
-    }
-
-    $release = Read-GiteeRelease $lookup $headers
-    $candidate = ConvertTo-NikkeCollectorRelease $release
-    if (-not $candidate) { throw 'Gitee 尚未返回两个有效的发行版附件。' }
-    $verifyDirectory = Join-Path $archive.DirectoryName ("verify-$([Guid]::NewGuid().ToString('N'))")
-    try {
-        $download = Save-NikkeCollectorRelease $candidate $verifyDirectory ([Threading.CancellationToken]::None)
-        if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ine $hash) {
-            throw 'Gitee 附件与本地程序包不同，请检查当前 Release。'
-        }
-    }
-    finally {
-        foreach ($name in $archive.Name,"$($archive.Name).sha256","$($archive.Name).part") {
-            $path = Join-Path $verifyDirectory $name
-            if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
-        }
-        if ([IO.Directory]::Exists($verifyDirectory)) { [IO.Directory]::Delete($verifyDirectory,$false) }
-    }
-
-    if ($release.prerelease) {
-        $fields = @{
-            tag_name = $tag; target_commitish = $release.target_commitish
-            name = $title; body = $release.body; prerelease = $false
-        }
-        $body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $fields -Compress))
-        $null = Invoke-RestMethod -UseBasicParsing -Method Patch -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 20 -Uri $releaseApi
-    }
-}
-finally {
-    $client.Dispose()
-    $headers.Clear()
-    $token = $null
-}
-
-$publicRelease = Read-GiteeRelease $lookup
-if ($publicRelease.prerelease -or $publicRelease.name -cne $title -or $publicRelease.body -cne $release.body -or
-    -not (ConvertTo-NikkeCollectorRelease $publicRelease)) {
-    throw '公开 Release 验证失败。'
-}
-"https://gitee.com/$script:NikkeReleaseRepository/releases/tag/$tag"
+if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }

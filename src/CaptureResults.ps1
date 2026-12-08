@@ -19,18 +19,21 @@ function Format-NikkeAffixCell {
     return "$short $value"
 }
 
+function Format-NikkeCollection {
+    param([string]$Type,$Stage)
+    if (-not $Type) { return '-' }
+    $kind = if ($Type -ceq 'favorite') { '珍藏品' } else { $Type }
+    return "$kind $Stage"
+}
+
 function Get-NikkeCharacterTables {
     param($Record, $Dictionary)
-    $collection = if ($Record.collection) {
-        $kind = if ($Record.collection.type -ceq 'favorite') { '珍藏品' } else { $Record.collection.type }
-        "$kind $($Record.collection.stage)"
-    } else { '-' }
     $summary = [pscustomobject]@{
         Stars = $Record.stars
         Skill1 = $Record.skills[0]
         Skill2 = $Record.skills[1]
         Skill3 = $Record.skills[2]
-        Collection = $collection
+        Collection = Format-NikkeCollection $Record.collection.type $Record.collection.stage
     }
     $gear = @(foreach ($part in $script:NikkeResultPartNames.Keys) {
         $level = $Record.gearLevels[$part]
@@ -44,6 +47,68 @@ function Get-NikkeCharacterTables {
         }
     })
     return [pscustomobject]@{ Summary = $summary; Gear = $gear }
+}
+
+function New-NikkeCharacterChange {
+    param([string]$Field,$Before,$After,$Difference,[string]$Unit)
+    return [pscustomobject]@{
+        Field = $Field
+        Before = if ($null -ne $Before) { [string]$Before } else { '-' }
+        After = if ($null -ne $After) { [string]$After } else { '-' }
+        Delta = if ($null -ne $Difference) { ('{0:+0.##;-0.##;0}{1}' -f $Difference,$Unit) } else { '—' }
+    }
+}
+
+function Get-NikkeCharacterChanges {
+    param($Records,$Dictionary)
+    $before = [NikkeCollector.DataCode]::DecodeRecord([Convert]::FromBase64String($Records.Before))
+    $after = [NikkeCollector.DataCode]::DecodeRecord([Convert]::FromBase64String($Records.After))
+    if ($before.Number -ne $after.Number) { throw '两条记录的角色编号不同。' }
+
+    $fields = [ordered]@{
+        '星级' = @($before.Stars,$after.Stars)
+        '技能 1' = @($before.Skills[0],$after.Skills[0])
+        '技能 2' = @($before.Skills[1],$after.Skills[1])
+        '技能 3' = @($before.Skills[2],$after.Skills[2])
+    }
+    foreach ($field in $fields.GetEnumerator()) {
+        $from, $to = $field.Value
+        if ($from -ne $to) { New-NikkeCharacterChange $field.Key $from $to ($to - $from) }
+    }
+
+    if ($before.Collection -ne $after.Collection) {
+        $types = @('','R','SR','favorite')
+        $fromType = $types[$before.Collection -shr 4]
+        $toType = $types[$after.Collection -shr 4]
+        $from = $before.Collection -band 15
+        $to = $after.Collection -band 15
+        $difference = if ($fromType -ceq $toType) { $to - $from }
+        New-NikkeCharacterChange '收藏品' (Format-NikkeCollection $fromType $from) (Format-NikkeCollection $toType $to) $difference
+    }
+
+    $parts = @($script:NikkeResultPartNames.Keys)
+    for ($part = 0; $part -lt $parts.Count; $part++) {
+        $name = $parts[$part]
+        $from = $before.Levels[$part]
+        $to = $after.Levels[$part]
+        if ($from -ne $to) {
+            $difference = if ($from -ne 7 -and $to -ne 7) { $to - $from }
+            New-NikkeCharacterChange "$name 装备等级" $(if ($from -ne 7) { $from }) $(if ($to -ne 7) { $to }) $difference
+        }
+        for ($slot = 0; $slot -lt 3; $slot++) {
+            $index = 3 * $part + $slot
+            $fromCode = $before.Affixes[$index]
+            $toCode = $after.Affixes[$index]
+            if ($fromCode -eq $toCode) { continue }
+            $from = $Dictionary.AffixValues[$fromCode]
+            $to = $Dictionary.AffixValues[$toCode]
+            if (($fromCode -and -not $from) -or ($toCode -and -not $to)) { throw '词条档位不在本版字典中。' }
+            $fromText = if ($from) { Format-NikkeAffixCell @($from.Label,"$($from.Percent)%") $Dictionary } else { '-' }
+            $toText = if ($to) { Format-NikkeAffixCell @($to.Label,"$($to.Percent)%") $Dictionary } else { '-' }
+            $difference = if ($from -and $to -and $from.Label -ceq $to.Label) { [decimal]$to.Percent - [decimal]$from.Percent }
+            New-NikkeCharacterChange "$name 第 $($slot + 1) 槽" $fromText $toText $difference ' 个百分点'
+        }
+    }
 }
 
 function Format-NikkeResourceValue {

@@ -16,12 +16,18 @@
         }
     }
     $affixes = @{}
+    $affixValues = @{}
     foreach ($type in $dictionary.affixTypes) {
         for ($index = 0; $index -lt $type.percentByTier.Count; $index++) {
-            $affixes["$($type.name)|$($type.percentByTier[$index])%"] = ([int]$type.code - 1) * 15 + $index + 1
+            $percent = $type.percentByTier[$index]
+            $code = ([int]$type.code - 1) * 15 + $index + 1
+            $affixes["$($type.name)|$percent%"] = $code
+            $affixValues[$code] = [pscustomobject]@{ Label = $type.name; Percent = $percent }
         }
     }
-    return [pscustomobject]@{ Version = [int]$dictionary.dictionaryVersion; Roles = $roles; Affixes = $affixes }
+    return [pscustomobject]@{
+        Version = [int]$dictionary.dictionaryVersion; Roles = $roles; Affixes = $affixes; AffixValues = $affixValues
+    }
 }
 
 function Get-NikkeAffixLabel {
@@ -112,6 +118,14 @@ function Read-NikkeCodeState {
         foreach ($key in $snapshot.Keys) { $state.LatestRecords[[string]$key] = $snapshot[$key] }
     }
     return $state
+}
+
+function Get-NikkeConfirmedNames {
+    param([string[]]$Names,$Dictionary,$State)
+    foreach ($name in $Names) {
+        $number = $Dictionary.Roles[(Get-NikkeNameKey $name)]
+        if ($number -and $State.Confirmed.ContainsKey([string]$number)) { $name }
+    }
 }
 
 function Save-NikkeCodeState {
@@ -210,10 +224,15 @@ function Restore-NikkeCodeRevision {
 function New-NikkeCodeBatch {
     param([string]$Path,$Records,$Dictionary,[string[]]$FailedNames)
     $state = Read-NikkeCodeState $Path
+    $changedRecords = @{}
     $issues = @(foreach ($record in $Records) {
         try {
             $entry = ConvertTo-NikkeCodeRecord $record $Dictionary
             $key = [string]$entry.Number
+            $confirmed = $state.Confirmed[$key]
+            if ($confirmed -and $confirmed -cne $entry.Encoded) {
+                $changedRecords[$record.name] = [pscustomobject]@{ Before = $confirmed; After = $entry.Encoded }
+            }
             $state.LatestRecords[$key] = $entry.Encoded
             $state.ExcludedRoles.Remove($key)
         }
@@ -225,7 +244,7 @@ function New-NikkeCodeBatch {
     }
     Update-NikkePendingCode $state $Dictionary.Version
     if ($state.LatestRecords.Count) { Save-NikkeCodeState $Path $state }
-    return [pscustomobject]@{ Frame = $state.Pending; Issues = $issues }
+    return [pscustomobject]@{ Frame = $state.Pending; Issues = $issues; ChangedRecords = $changedRecords }
 }
 
 function Read-NikkeResourceDictionary {

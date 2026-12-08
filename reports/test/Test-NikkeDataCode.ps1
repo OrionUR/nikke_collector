@@ -144,6 +144,75 @@ if ($state.Confirmed.Count -ne 18 -or $state.Pending -or $state.RecoveringRevisi
     throw '迁移数据确认后未恢复正常增量流程。'
 }
 
+$rescanPath = Join-Path $directory 'rescan.xml'
+$old = [pscustomobject]@{
+    name = $records[0].name; stars = 2; skills = [int[]]@(7,8,9); collection = @{ type = 'SR'; stage = 12 }
+    gearLevels = @{ '头部'=0; '身躯'=5 }
+    gear = @{
+        '头部'=@(@('优越代码伤害增加','9.54%'),@('命中率','4.77%'),$null)
+        '身躯'=@(@('蓄力速度增加','2.57%'),@('优越代码伤害增加','9.54%'),$null)
+        '臂部'=@($null,$null,$null); '腿部'=@($null,$null,$null)
+    }
+}
+$current = [pscustomobject]@{
+    name = $old.name; stars = 3; skills = [int[]]@(9,7,9); collection = @{ type = 'SR'; stage = 15 }
+    gearLevels = @{ '头部'=3; '臂部'=0 }
+    gear = @{
+        '头部'=@(@('优越代码伤害增加','12.34%'),@('优越代码伤害增加','9.54%'),$null)
+        '身躯'=@($null,$null,$null); '臂部'=@($null,$null,$null); '腿部'=@($null,$null,$null)
+    }
+}
+$selectedNames = @($old.name,$records[1].name)
+$initial = New-NikkeCodeBatch $rescanPath @($old) $dictionary
+if (@(Get-NikkeConfirmedNames $selectedNames $dictionary (Read-NikkeCodeState $rescanPath)).Count -or $initial.ChangedRecords.Count) {
+    throw '把未确认记录当作可跳过名单或对比基准。'
+}
+[void](Confirm-NikkeCodeReceipt $rescanPath "NK1-ACK 1 $($initial.Frame.Checksum)" $dictionary.Version)
+$eligible = @(Get-NikkeConfirmedNames $selectedNames $dictionary (Read-NikkeCodeState $rescanPath))
+if ($eligible.Count -ne 1 -or $eligible[0] -cne $old.name) { throw '可跳过名单未按 ACK 和本轮已选妮姬取交集。' }
+
+$updated = New-NikkeCodeBatch $rescanPath @($current,$records[1]) $dictionary
+if ($updated.Issues.Count -or $updated.ChangedRecords.Count -ne 1 -or -not $updated.ChangedRecords.ContainsKey($old.name)) {
+    throw '本轮变化没有区分重采变化和首次采集。'
+}
+$expectedChanges = @(
+    '星级|2|3|+1', '技能 1|7|9|+2', '技能 2|8|7|-1', '收藏品|SR 12|SR 15|+3'
+    '头部 装备等级|0|3|+3', '头部 第 1 槽|优越 9.54%（1）|优越 12.34%（3）|+2.8 个百分点'
+    '头部 第 2 槽|命中 4.77%（1）|优越 9.54%（1）|—', '身躯 装备等级|5|-|—'
+    '身躯 第 1 槽|蓄速 2.57%（3）|-|—', '身躯 第 2 槽|优越 9.54%（1）|-|—', '臂部 装备等级|-|0|—'
+)
+$entries = $updated.ChangedRecords[$old.name]
+$changes = @(Get-NikkeCharacterChanges $entries $dictionary | ForEach-Object {
+    "$($_.Field)|$($_.Before)|$($_.After)|$($_.Delta)"
+})
+if (($changes -join "`n") -cne ($expectedChanges -join "`n")) { throw "变化明细不符。`n$($changes -join "`n")" }
+$dense = [Convert]::FromBase64String($entries.Before)
+$sparse = [Convert]::FromBase64String($entries.After)
+foreach ($encoded in @($dense,$sparse)) {
+    $value = [NikkeCollector.DataCode]::DecodeRecord($encoded)
+    $copy = [NikkeCollector.DataCode]::EncodeRecord(65535,$value.Stars,$value.Skills,$value.Collection,$value.Levels,$value.Affixes)
+    $wide = [NikkeCollector.DataCode]::DecodeRecord($copy)
+    if ($wide.Number -ne 65535 -or ($wide.Levels -join ',') -cne ($value.Levels -join ',') -or
+        ($wide.Affixes -join ',') -cne ($value.Affixes -join ',')) { throw '长编号、装备等级或装备槽位回读失败。' }
+}
+$carry = New-NikkeCodeBatch $rescanPath @($records[1]) $dictionary
+$repeat = New-NikkeCodeBatch $rescanPath @($current) $dictionary
+if ($carry.Frame.Code -cne $updated.Frame.Code -or $carry.ChangedRecords.Count -or
+    $repeat.ChangedRecords[$old.name].Before -cne $entries.Before) {
+    throw '未重采角色被列为变化，或未确认的数据覆盖了 ACK 对比基准。'
+}
+[void](Confirm-NikkeCodeReceipt $rescanPath "NK1-ACK 2 $($repeat.Frame.Checksum)" $dictionary.Version)
+if ((New-NikkeCodeBatch $rescanPath @($current) $dictionary).ChangedRecords.Count) { throw 'ACK 确认后重采相同数据仍显示变化。' }
+$current.collection = @{ type = 'favorite'; stage = 1 }
+$current.gear['臂部'][2] = @('优越代码伤害增加','9.54%')
+$differentKind = New-NikkeCodeBatch $rescanPath @($current) $dictionary
+$changes = @(Get-NikkeCharacterChanges $differentKind.ChangedRecords[$old.name] $dictionary | ForEach-Object {
+    "$($_.Field)|$($_.Before)|$($_.After)|$($_.Delta)"
+})
+if (($changes -join ';') -cne '收藏品|SR 15|珍藏品 1|—;臂部 第 3 槽|-|优越 9.54%（1）|—') {
+    throw '收藏品换品质或新增词条的变化不符。'
+}
+
 $vectors = (Read-NikkeCatalogData (Join-Path $PSScriptRoot 'nikke-resource-code-v1-vectors.json')).vectors
 foreach ($vector in $vectors) {
     if ((New-NikkeResourceCode $vector.expected) -cne $vector.code) { throw "资源样例不一致：$($vector.name)" }
@@ -239,4 +308,4 @@ $session = Invoke-NikkeCaptureSession $failingCollector @('莉贝雷利奥') -Re
 if ($session.Stopped -or $session.Issues.Count -ne 1 -or -not $session.Characters -or $session.Resources) {
     throw '资源采集失败后没有保留可单独交付的角色结果。'
 }
-'已验证 18 人批次、回执推进基准、未确认记录延续、旧批次和重复回执、失败保护及旧版迁移。资源字典、组合码和三种采集选择回归通过。'
+'已验证 18 人批次、回执推进基准、未确认记录延续、旧批次和重复回执、失败保护及旧版迁移。已验证 ACK 可跳过名单、重采变化明细、资源字典、组合码和三种采集选择。'

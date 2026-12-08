@@ -18,6 +18,16 @@ namespace NikkeCollector
         public long Quantity { get; set; }
     }
 
+    public sealed class CharacterCodeRecord
+    {
+        public int Number { get; internal set; }
+        public int Stars { get; internal set; }
+        public int[] Skills { get; internal set; }
+        public int Collection { get; internal set; }
+        public int[] Levels { get; internal set; }
+        public int[] Affixes { get; internal set; }
+    }
+
     public static class DataCode
     {
         public static byte[] EncodeRecord(int number, int stars, int[] skills, int collection, int[] levels, int[] affixes)
@@ -69,6 +79,54 @@ namespace NikkeCollector
                     if (sparse ? affixes[slot] != 0 : levels[slot / 3] != 7)
                         data.WriteByte((byte)affixes[slot]);
                 return data.ToArray();
+            }
+        }
+
+        public static CharacterCodeRecord DecodeRecord(byte[] data)
+        {
+            using (BinaryReader reader = new BinaryReader(new MemoryStream(data)))
+            {
+                int number = reader.ReadByte();
+                if (number == 255)
+                {
+                    number = 0;
+                    for (int shift = 0; shift <= 14; shift += 7)
+                    {
+                        int value = reader.ReadByte();
+                        number |= (value & 127) << shift;
+                        if ((value & 128) == 0) break;
+                        if (shift == 14) throw new FormatException("角色编号无效。");
+                    }
+                }
+
+                int first = reader.ReadByte(), second = reader.ReadByte();
+                int collection = reader.ReadByte();
+                int word = reader.ReadUInt16();
+                bool sparse = (word & (1 << 12)) != 0;
+                int bitmap = sparse ? reader.ReadUInt16() : 0;
+                int[] levels = new int[4], affixes = new int[12];
+                for (int part = 0; part < levels.Length; part++)
+                {
+                    levels[part] = (word >> (3 * part)) & 7;
+                    if (levels[part] == 7) continue;
+                    for (int slot = part * 3; slot < part * 3 + 3; slot++)
+                    {
+                        if (!sparse || (bitmap & (1 << slot)) != 0)
+                            affixes[slot] = reader.ReadByte();
+                    }
+                }
+                if (number < 1 || number > 65535 || reader.BaseStream.Position != data.Length)
+                    throw new FormatException("角色数据记录无效。");
+
+                return new CharacterCodeRecord
+                {
+                    Number = number,
+                    Stars = first >> 4,
+                    Skills = new[] { first & 15, second >> 4, second & 15 },
+                    Collection = collection,
+                    Levels = levels,
+                    Affixes = affixes
+                };
             }
         }
 

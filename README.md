@@ -4,11 +4,13 @@
 
 ## 安装与升级
 
-从 [Gitee Release](https://gitee.com/orionids/nikke_collector/releases/latest) 下载 Windows x64 ZIP，解压后以管理员身份运行 `NikkeCollector.exe`。v0.3.1 及更早版本请手动安装一次 v0.3.2 或更新版本，之后可在采集器内检查更新。
+下载 Windows x64 ZIP，解压后以管理员身份运行 `NikkeCollector.exe`。[Gitee 发布页](https://gitee.com/orionids/nikke_collector/releases/latest) · [GitHub 发布页](https://github.com/OrionUR/nikke_collector/releases/latest)
+
+v0.3.1 及更早版本请手动安装一次 v0.3.2 或更新版本，之后可在采集器内检查更新。v0.3.8 起优先使用 Gitee 检查和下载更新，失败时尝试 GitHub。
 
 ## Windows 打包与发布
 
-在仓库根目录使用 Windows PowerShell 5.1。发布标签和 `catalog-data` 分支应已推送到 Gitee，当前检出应与发布标签一致。发布脚本从 Windows Git 凭据管理器或 `GITEE_TOKEN` 环境变量读取有权限的 Gitee 私人令牌。
+在仓库根目录使用 Windows PowerShell 5.1。当前检出应与本地发布标签一致，人物资料取自 Gitee 的 `catalog-data` 分支。Git 推送使用本机 Git 凭据。发布 API 读取 Windows Git 凭据管理器，或使用 Gitee 的 `GITEE_TOKEN` 和 GitHub 的 `GH_TOKEN` 或 `GITHUB_TOKEN`。
 
 ```powershell
 $tag = git describe --tags --exact-match --match 'collector-v*'
@@ -23,4 +25,4 @@ Expand-Archive -LiteralPath "$work\catalog.zip" -DestinationPath $work
 .\Publish-NikkeCollectorRelease.ps1 -ArchivePath "$output\NikkeCollector-$($tag.Substring('collector-'.Length))-win-x64.zip"
 ```
 
-发布脚本先上传 ZIP 和 SHA-256 文件，并匿名下载核对后再发布为正式版本。上传中断时，可用原来的 ZIP 重新运行发布脚本。
+发布脚本推送同一提交和标签到 Gitee 与 GitHub。每个平台都先上传同一份 ZIP 和 SHA-256 文件，再匿名下载校验并转为正式版。某个平台中断时，可用原来的 ZIP 重新运行发布脚本。

@@ -204,7 +204,7 @@
                 <Border Grid.Column="1" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
                     <ContentControl x:Name="CaptureLogHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
                 </Border>
-                <Border x:Name="AckDialogShade" Grid.ColumnSpan="2" Background="#50382820" Visibility="Collapsed" IsHitTestVisible="False"/>
+                <Border x:Name="ModalShade" Grid.ColumnSpan="2" Background="#50382820" Visibility="Collapsed" IsHitTestVisible="False"/>
             </Grid>
         </Viewbox>
     </Border>

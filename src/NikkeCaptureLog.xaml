@@ -228,6 +228,8 @@
                                      Style="{StaticResource ResultKindOption}"/>
                     </StackPanel>
                     <StackPanel x:Name="RoleResults">
+                        <TextBlock x:Name="RoleChangeOverview" Visibility="Collapsed" TextWrapping="Wrap"
+                                   Foreground="{StaticResource Accent}" Margin="0,0,0,9"/>
                         <ComboBox x:Name="ResultRoles" HorizontalAlignment="Left" MinWidth="210" MinHeight="31"
                                   Margin="0,0,0,13" VerticalContentAlignment="Center"
                                   Style="{StaticResource ResultRoleSelect}"
@@ -235,6 +237,15 @@
                         <TextBlock x:Name="RoleResultNote" Visibility="Collapsed" TextWrapping="Wrap"
                                    Foreground="{StaticResource Muted}" Margin="0,3,0,10"/>
                         <StackPanel x:Name="RoleTables">
+                            <DataGrid x:Name="RoleChangeTable" Style="{StaticResource ResultTable}" Margin="0,0,0,15" Visibility="Collapsed"
+                                      AutomationProperties.Name="与 ACK 确认数据的变化明细">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="变化项目" Binding="{Binding Field}" Width="*" MinWidth="104"/>
+                                    <DataGridTextColumn Header="ACK 确认" Binding="{Binding Before}" Width="1.2*" MinWidth="124"/>
+                                    <DataGridTextColumn Header="本轮采集" Binding="{Binding After}" Width="1.2*" MinWidth="124"/>
+                                    <DataGridTextColumn Header="变化量" Binding="{Binding Delta}" Width="*" MinWidth="105"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
                             <DataGrid x:Name="RoleSummaryTable" Style="{StaticResource ResultTable}" MinHeight="72">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="星级" Binding="{Binding Stars}" Width="*" MinWidth="64"/>

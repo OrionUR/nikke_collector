@@ -32,13 +32,13 @@ catch {
 $ui = @{}
 foreach ($control in @('StartButton','PauseButton','StopButton','CollectCharacters','CollectResources','UpdateButton','CountText','StatusText','Progress',
     'VersionText','CatalogSource','SelectedCount','EmptySelection','RosterScroll','ConfirmedPortraits','PortraitHint',
-    'CodeLine','CodeBox','CopyCodeButton','OpenAckButton','AckDialogShade','MainViewport','MainLayout')) {
+    'CodeLine','CodeBox','CopyCodeButton','OpenAckButton','ModalShade','MainViewport','MainLayout')) {
     $ui[$control] = $dialog.FindName($control)
 }
 $log = @{}
 foreach ($control in @('CaptureTabs','ActivityTab','ResultTab','Activity','ResultScroll','ResultKinds','ViewCharacters',
     'ViewResources','RoleResults','ResultRoles',
-    'RoleResultNote','RoleTables','RoleSummaryTable','RoleGearTable','ResourceResults','SynchronizerResult',
+    'RoleResultNote','RoleTables','RoleChangeOverview','RoleChangeTable','RoleSummaryTable','RoleGearTable','ResourceResults','SynchronizerResult',
     'ResourceSummaryTable','ResourceBoxTable','SaveDiagnostics')) {
     $log[$control] = $logView.FindName($control)
 }
@@ -273,6 +273,8 @@ function Save-NikkeCaptureMode {
 
 function Show-NikkeSelectedResult {
     $item = $log.ResultRoles.SelectedItem
+    $log.RoleChangeTable.ItemsSource = $item.Changes
+    $log.RoleChangeTable.Visibility = if ($item.Changes.Count) { 'Visible' } else { 'Collapsed' }
     if ($item.Record) {
         $tables = Get-NikkeCharacterTables $item.Record $dictionary
         $log.RoleSummaryTable.ItemsSource = @($tables.Summary)
@@ -361,14 +363,48 @@ function Show-NikkeAckDialog {
             }
             $window.DialogResult = $true
         })
-        $ui.AckDialogShade.Visibility = 'Visible'
+        $ui.ModalShade.Visibility = 'Visible'
         return [bool]$prompt.ShowDialog()
     }
     catch {
         Add-NikkeActivity "无法打开回执窗口。$($_.Exception.GetBaseException().Message)"
         return $false
     }
-    finally { $ui.AckDialogShade.Visibility = 'Collapsed' }
+    finally { $ui.ModalShade.Visibility = 'Collapsed' }
+}
+
+function Show-NikkeRescanDialog {
+    param([string[]]$Names)
+    try {
+        $prompt = Read-NikkeWindow (Join-Path $PSScriptRoot 'src\NikkeRescanDialog.xaml')
+        $prompt.Owner = $dialog
+        $choices = $prompt.FindName('SkipChoices')
+        foreach ($name in $Names) {
+            $item = [Windows.Controls.CheckBox]::new()
+            $item.Content = $name
+            $item.IsChecked = $true
+            [void]$choices.Children.Add($item)
+        }
+        $setAll = {
+            param($sender,$eventArgs)
+            $window = [Windows.Window]::GetWindow($sender)
+            $checked = $sender.Name -eq 'CheckAll'
+            foreach ($item in $window.FindName('SkipChoices').Children) { $item.IsChecked = $checked }
+        }
+        $prompt.FindName('CheckAll').Add_Click($setAll)
+        $prompt.FindName('UncheckAll').Add_Click($setAll)
+        $prompt.FindName('ContinueCapture').Add_Click({
+            param($sender,$eventArgs)
+            $window = [Windows.Window]::GetWindow($sender)
+            $window.DialogResult = $true
+        })
+        $ui.ModalShade.Visibility = 'Visible'
+        if ($prompt.ShowDialog()) {
+            return [pscustomobject]@{ Skipped = [string[]]@($choices.Children | Where-Object IsChecked | ForEach-Object Content) }
+        }
+    }
+    catch { Add-NikkeActivity "无法打开重采窗口。$($_.Exception.GetBaseException().Message)" }
+    finally { $ui.ModalShade.Visibility = 'Collapsed' }
 }
 
 function Select-NikkeResultKind {
@@ -382,18 +418,9 @@ function Show-NikkeCharacters {
     param($Result)
     $found = @{}
     $missed = @{}
+    $changes = @{}
     foreach ($record in $Result.characters) { $found[$record.name] = $record }
     foreach ($skip in $Result.skipped) { $missed[$skip.name] = $skip.detail }
-    $log.ResultRoles.ItemsSource = @(foreach ($name in $Result.requested) {
-        [pscustomobject]@{
-            Label = if ($found.ContainsKey($name)) { $name }
-                elseif ($missed.ContainsKey($name)) { "$name（已跳过）" }
-                else { "$name（未采集）" }
-            Record = $found[$name]
-            Detail = if ($missed.ContainsKey($name)) { $missed[$name] } elseif (-not $found.ContainsKey($name)) { $Result.captureError }
-        }
-    })
-    $log.ResultRoles.SelectedIndex = 0
     try {
         $failedNames = @($Result.skipped | Where-Object { $_.reason -in @('read_error','unconfirmed') } | ForEach-Object { $_.name })
         $batch = New-NikkeCodeBatch $syncStatePath $Result.characters $dictionary -FailedNames $failedNames
@@ -402,10 +429,33 @@ function Show-NikkeCharacters {
         $script:characterCode = $batch.Frame.Code
         if ($batch.Frame) { Add-NikkeActivity "本轮数据码包含 $($batch.Frame.Records.Count) 名妮姬。" }
         elseif ($found.Count -and -not $batch.Issues.Count) { Add-NikkeActivity '本轮妮姬数据没有变化。' }
+        foreach ($name in $batch.ChangedRecords.Keys) {
+            try { $changes[$name] = @(Get-NikkeCharacterChanges $batch.ChangedRecords[$name] $dictionary) }
+            catch { Add-NikkeActivity "无法显示 $name 的变化。$($_.Exception.GetBaseException().Message)" }
+        }
     }
     catch {
         Add-NikkeActivity $_.Exception.GetBaseException().Message
     }
+
+    $roles = @(foreach ($name in $Result.requested) {
+        [pscustomobject]@{
+            Name = $name
+            Label = if ($changes[$name].Count) { "$name（$($changes[$name].Count) 项变化）" }
+                elseif ($found.ContainsKey($name)) { $name }
+                elseif ($missed.ContainsKey($name)) { "$name（已跳过）" }
+                else { "$name（未采集）" }
+            Record = $found[$name]
+            Changes = $changes[$name]
+            Detail = if ($missed.ContainsKey($name)) { $missed[$name] } elseif (-not $found.ContainsKey($name)) { $Result.captureError }
+        }
+    })
+    $changedRoles = @($roles.Where({ $_.Changes.Count }))
+    $log.RoleChangeOverview.Text = if ($changedRoles.Count) { "有变化的妮姬（$($changedRoles.Count) 名） $($changedRoles.Name -join '、')" } else { '' }
+    $log.RoleChangeOverview.Visibility = if ($changedRoles.Count) { 'Visible' } else { 'Collapsed' }
+    $log.ResultRoles.ItemsSource = $roles
+    if ($changedRoles.Count) { $log.ResultRoles.SelectedItem = $changedRoles[0] }
+    else { $log.ResultRoles.SelectedIndex = 0 }
 }
 
 function Show-NikkeResources {
@@ -536,6 +586,25 @@ function Start-NikkeCapture {
     if ($script:capturePending -or $script:updateOperation -eq 'Install') { return }
     $names = [string[]]@(if ($ui.CollectCharacters.IsChecked) { $script:confirmedRows.Name })
     $resources = [bool]$ui.CollectResources.IsChecked
+    $skipped = @()
+    $confirmationError = ''
+    if ($names.Count) {
+        $eligible = @(try { Get-NikkeConfirmedNames $names $dictionary (Read-NikkeCodeState $syncStatePath) }
+            catch { $confirmationError = "无法读取 ACK 确认记录。$($_.Exception.GetBaseException().Message)" })
+        if ($eligible.Count) {
+            $selection = Show-NikkeRescanDialog $eligible
+            if (-not $selection) { return }
+            $skipped = $selection.Skipped
+            $names = [string[]]@($names.Where({ $_ -notin $skipped }))
+        }
+    }
+    if (-not $resources -and -not $names.Count -and $skipped.Count) {
+        $ui.CountText.Text = ''
+        $ui.Progress.Visibility = 'Collapsed'
+        $ui.StatusText.Text = "本轮已跳过全部 $($skipped.Count) 名妮姬"
+        Add-NikkeActivity $ui.StatusText.Text
+        return
+    }
     if (-not $resources -and -not $names.Count) { return }
     if ($names.Count -and $script:pendingReceipt -and -not (Show-NikkeAckDialog Pending)) { return }
     $log.Activity.Items.Clear()
@@ -543,9 +612,12 @@ function Start-NikkeCapture {
     $script:activityLines.Clear()
     $script:captureLogActive = $true
     Clear-NikkeDiagnostics
+    if ($confirmationError) { Add-NikkeActivity $confirmationError }
+    if ($skipped.Count) { Add-NikkeActivity "本轮按选择跳过 $($skipped.Count) 名妮姬。" }
     try { $script:diagnosticRun = New-NikkeDiagnosticRun $version $names.Count $resources }
     catch { Add-NikkeActivity "无法创建诊断目录。$($_.Exception.GetBaseException().Message)" }
     $log.ResultRoles.ItemsSource = $null
+    $log.RoleChangeOverview.Visibility = 'Collapsed'
     $log.ResourceSummaryTable.ItemsSource = $null
     $log.ResourceBoxTable.ItemsSource = $null
     $log.ResultKinds.Visibility = 'Collapsed'
@@ -772,7 +844,10 @@ function Start-NikkeReleaseTask {
             }
             return
         }
-        $candidate = Find-NikkeCollectorRelease $Version $Cancellation
+        $candidate = Find-NikkeCollectorRelease $Version $Cancellation {
+            param($Message)
+            Write-Information -MessageData $Message -InformationAction Continue
+        }
         $changes = @()
         $notesError = $null
         if ($candidate) {

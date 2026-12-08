@@ -1,30 +1,42 @@
-﻿$script:NikkeReleaseRepository = 'orionids/nikke_collector'
-$script:NikkeReleaseBase = "https://gitee.com/api/v5/repos/$script:NikkeReleaseRepository"
-$script:NikkeReleaseDownloads = "https://gitee.com/$script:NikkeReleaseRepository/releases/download"
+﻿$script:NikkeReleaseSources = [ordered]@{
+    Gitee = [pscustomobject]@{
+        Name = 'Gitee'; Repository = 'orionids/nikke_collector'
+        Api = 'https://gitee.com/api/v5/repos/orionids/nikke_collector'
+        Web = 'https://gitee.com/orionids/nikke_collector'
+    }
+    GitHub = [pscustomobject]@{
+        Name = 'GitHub'; Repository = 'OrionUR/nikke_collector'
+        Api = 'https://api.github.com/repos/OrionUR/nikke_collector'
+        Web = 'https://github.com/OrionUR/nikke_collector'
+    }
+}
 $script:NikkeReleasePrefix = 'collector-v'
 $script:NikkeInstallEntries = @('NikkeCollector.exe', 'NikkeCollector.ps1', 'Collect-Nikke.ps1', 'CHANGELOG.md', 'src')
 
 function Read-NikkeReleaseApi {
-    param([string]$Path,[string]$Description,[Threading.CancellationToken]$Cancellation)
+    param($Source,[string]$Path,[string]$Description,[Threading.CancellationToken]$Cancellation)
     $Cancellation.ThrowIfCancellationRequested()
-    $uri = "$script:NikkeReleaseBase/$Path"
+    $uri = "$($Source.Api)/$Path"
     try {
-        Invoke-RestMethod -UseBasicParsing -Headers @{ Accept = 'application/json' } -TimeoutSec 15 -Uri $uri -ErrorAction Stop
+        Invoke-RestMethod -UseBasicParsing -UserAgent 'NikkeCollector' -Headers @{ Accept = 'application/json' } `
+            -TimeoutSec 15 -Uri $uri -ErrorAction Stop
     }
-    catch { throw "读取 Gitee $($Description)失败（$uri）。$($_.Exception.GetBaseException().Message)" }
+    catch { throw "读取$($Description)失败（$uri）。$($_.Exception.GetBaseException().Message)" }
 }
 
 function ConvertTo-NikkeCollectorRelease {
-    param($Release)
-    if ($Release.tag_name -cnotmatch '^collector-v(?<version>\d+\.\d+\.\d+)$') { return }
-    $version = [version]$Matches.version
+    param($Source,$Release)
+    $version = $null
+    if ($Release.tag_name -cnotmatch '^collector-v(?<version>\d+\.\d+\.\d+)$' -or
+        -not [version]::TryParse($Matches.version,[ref]$version)) { return }
     $name = "NikkeCollector-v$version-win-x64.zip"
-    $archiveUrl = "$script:NikkeReleaseDownloads/$($Release.tag_name)/$name"
+    $archiveUrl = "$($Source.Web)/releases/download/$($Release.tag_name)/$name"
     $checksumUrl = "$archiveUrl.sha256"
     $archive = @($Release.assets | Where-Object { $_.name -ceq $name -and $_.browser_download_url -ceq $archiveUrl })
     $checksum = @($Release.assets | Where-Object { $_.name -ceq "$name.sha256" -and $_.browser_download_url -ceq $checksumUrl })
     if ($archive.Count -eq 1 -and $checksum.Count -eq 1) {
         return [pscustomobject]@{
+            Source = $Source.Name
             Version = $version
             ArchiveName = $name
             ArchiveUrl = $archiveUrl
@@ -34,22 +46,50 @@ function ConvertTo-NikkeCollectorRelease {
     }
 }
 
-function Find-NikkeCollectorRelease {
-    param([version]$CurrentVersion, [Threading.CancellationToken]$Cancellation)
+function Find-NikkeSourceRelease {
+    param($Source,[version]$CurrentVersion,[Threading.CancellationToken]$Cancellation)
     $best = $null
+    $incomplete = $false
     for ($page = 1; ; $page++) {
-        $releases = Read-NikkeReleaseApi "releases?per_page=100&page=$page" '发布列表' $Cancellation
+        $releases = Read-NikkeReleaseApi $Source "releases?per_page=100&page=$page" '发布列表' $Cancellation
         foreach ($release in $releases) {
-            if ($release.prerelease) { continue }
-            $candidate = ConvertTo-NikkeCollectorRelease $release
-            if ($candidate -and $candidate.Version -gt $CurrentVersion -and
-                (-not $best -or $candidate.Version -gt $best.Version)) {
+            if ($release.prerelease -or $release.draft) { continue }
+            $version = $null
+            if ($release.tag_name -cnotmatch '^collector-v(?<version>\d+\.\d+\.\d+)$' -or
+                -not [version]::TryParse($Matches.version,[ref]$version) -or $version -le $CurrentVersion) { continue }
+            $candidate = ConvertTo-NikkeCollectorRelease $Source $release
+            if (-not $candidate) { $incomplete = $true; continue }
+            if (-not $best -or $candidate.Version -gt $best.Version) {
                 $best = $candidate
             }
         }
         if (@($releases).Count -lt 100) { break }
     }
+    if (-not $best -and $incomplete) { throw '新版缺少可用的 Windows x64 更新包或 SHA-256 文件。' }
     return $best
+}
+
+function Invoke-NikkeReleaseSources {
+    param([Threading.CancellationToken]$Cancellation,[scriptblock]$OnProgress,[scriptblock]$Operation)
+    $issues = [Collections.Generic.List[string]]::new()
+    foreach ($source in $script:NikkeReleaseSources.Values) {
+        $Cancellation.ThrowIfCancellationRequested()
+        if ($issues.Count -and $OnProgress) { [void](& $OnProgress 'Gitee 未能完成，正在尝试 GitHub。') }
+        try { return (& $Operation $source) }
+        catch {
+            $Cancellation.ThrowIfCancellationRequested()
+            $issues.Add("$($source.Name) $($_.Exception.GetBaseException().Message)")
+        }
+    }
+    throw ($issues -join [Environment]::NewLine)
+}
+
+function Find-NikkeCollectorRelease {
+    param([version]$CurrentVersion,[Threading.CancellationToken]$Cancellation,[scriptblock]$OnProgress)
+    Invoke-NikkeReleaseSources $Cancellation $OnProgress {
+        param($source)
+        Find-NikkeSourceRelease $source $CurrentVersion $Cancellation
+    }
 }
 
 function Get-NikkeUpdateChanges {
@@ -74,7 +114,7 @@ function Get-NikkeUpdateChanges {
 function Read-NikkeReleaseChanges {
     param([version]$Current, $Release, [Threading.CancellationToken]$Cancellation)
     $tag = "$script:NikkeReleasePrefix$($Release.Version)"
-    $file = Read-NikkeReleaseApi "contents/CHANGELOG.md?ref=$tag" '更新记录' $Cancellation
+    $file = Read-NikkeReleaseApi $script:NikkeReleaseSources[$Release.Source] "contents/CHANGELOG.md?ref=$tag" '更新记录' $Cancellation
     if ($file.encoding -cne 'base64' -or -not $file.content) { throw '无法读取发布版本的更新记录。' }
     $changelog = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($file.content))
     Get-NikkeUpdateChanges $changelog $Current $Release.Version
@@ -150,7 +190,7 @@ function Save-NikkeCollectorRelease {
         try {
             Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -OutFile $digest -Uri $Release.ChecksumUrl -ErrorAction Stop
         }
-        catch { throw "下载 Gitee 校验文件失败（$($Release.ChecksumUrl)）。$($_.Exception.GetBaseException().Message)" }
+        catch { throw "下载校验文件失败（$($Release.ChecksumUrl)）。$($_.Exception.GetBaseException().Message)" }
         $line = [IO.File]::ReadAllText($digest).Trim()
         if ($line -notmatch '^(?<hash>[a-f0-9]{64})\s+\*?(?<file>[^\r\n]+)$' -or
             $Matches.file -cne $Release.ArchiveName) { throw '更新包的 SHA-256 文件格式无效。' }
@@ -161,7 +201,7 @@ function Save-NikkeCollectorRelease {
         }
         catch {
             $Cancellation.ThrowIfCancellationRequested()
-            throw "下载 Gitee 更新包失败（$($Release.ArchiveUrl)）。$($_.Exception.GetBaseException().Message)"
+            throw "下载更新包失败（$($Release.ArchiveUrl)）。$($_.Exception.GetBaseException().Message)"
         }
         $Cancellation.ThrowIfCancellationRequested()
         if ($OnProgress) { [void](& $OnProgress '下载完成，正在校验 SHA-256') }
@@ -176,16 +216,11 @@ function Save-NikkeCollectorRelease {
     }
 }
 
-function New-NikkeUpdateStage {
-    param($Release, [string]$ProgramDirectory, [Threading.CancellationToken]$Cancellation, [scriptblock]$OnProgress)
-    $target = if (Test-Path -LiteralPath (Join-Path $ProgramDirectory '.git')) {
-        Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'NikkeCollector\Program'
-    } else { $ProgramDirectory }
-    $target = [IO.Path]::GetFullPath($target)
-    $stage = Join-Path (Split-Path -Parent $target) ('.nikke-update-' + [Guid]::NewGuid().ToString('N'))
-    $archivePath = Save-NikkeCollectorRelease $Release $stage $Cancellation $OnProgress
+function Expand-NikkeReleaseArchive {
+    param($Release,[string]$Stage,[string]$Target,[Threading.CancellationToken]$Cancellation,[scriptblock]$OnProgress)
+    $archivePath = Save-NikkeCollectorRelease $Release $Stage $Cancellation $OnProgress
     if ($OnProgress) { [void](& $OnProgress '校验通过，正在解压更新包') }
-    $payload = Join-Path $stage 'package'
+    $payload = Join-Path $Stage 'package'
     [void][IO.Directory]::CreateDirectory($payload)
     $prefix = $payload.TrimEnd('\') + '\'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -215,6 +250,39 @@ function New-NikkeUpdateStage {
     if (-not (Test-Path -LiteralPath (Join-Path $payload 'src\roster-bundle.json') -PathType Leaf)) {
         throw '更新包缺少随程序发布的人物资料库。'
     }
+    if (-not (Test-Path -LiteralPath (Join-Path $payload 'src\InstallCollectorUpdate.ps1') -PathType Leaf)) {
+        throw '更新包缺少安装入口。'
+    }
     if ($OnProgress) { [void](& $OnProgress '更新包检查完成，准备安装') }
-    return [pscustomobject]@{ Stage = $stage; Payload = $payload; Target = $target }
+    return [pscustomobject]@{ Stage = $Stage; Payload = $payload; Target = $Target }
+}
+
+function New-NikkeUpdateStage {
+    param($Release,[string]$ProgramDirectory,[Threading.CancellationToken]$Cancellation,[scriptblock]$OnProgress)
+    $target = if (Test-Path -LiteralPath (Join-Path $ProgramDirectory '.git')) {
+        Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'NikkeCollector\Program'
+    } else { $ProgramDirectory }
+    $target = [IO.Path]::GetFullPath($target)
+    $parent = Split-Path -Parent $target
+    $tag = "$script:NikkeReleasePrefix$($Release.Version)"
+    Invoke-NikkeReleaseSources $Cancellation $OnProgress {
+        param($source)
+        $candidate = $Release
+        if ($source.Name -cne $Release.Source) {
+            $mirror = Read-NikkeReleaseApi $source "releases/tags/$tag" '指定版本' $Cancellation
+            $candidate = ConvertTo-NikkeCollectorRelease $source $mirror
+            if ($mirror.draft -or $mirror.prerelease -or -not $candidate -or $candidate.Version -ne $Release.Version) {
+                throw "没有可用的正式版 $tag。"
+            }
+        }
+        $stage = Join-Path $parent ('.nikke-update-' + [Guid]::NewGuid().ToString('N'))
+        try { Expand-NikkeReleaseArchive $candidate $stage $target $Cancellation $OnProgress }
+        catch {
+            $path = (Resolve-Path -LiteralPath $stage -ErrorAction SilentlyContinue).ProviderPath
+            if ($path -and (Split-Path -Parent $path) -ieq $parent -and (Split-Path -Leaf $path) -match '^\.nikke-update-[a-f0-9]{32}$') {
+                Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            throw
+        }
+    }
 }
