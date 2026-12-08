@@ -122,46 +122,6 @@
                     </Setter.Value>
                 </Setter>
             </Style>
-            <Style x:Key="CatalogTile" TargetType="ToggleButton">
-                <Setter Property="Cursor" Value="Hand"/>
-                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                <Setter Property="Template">
-                    <Setter.Value>
-                        <ControlTemplate TargetType="ToggleButton">
-                            <Grid>
-                                <Border x:Name="Card" Padding="2" CornerRadius="10" BorderThickness="1"
-                                        Background="{StaticResource ControlFill}" BorderBrush="{StaticResource Line}">
-                                    <Grid>
-                                        <ContentPresenter HorizontalAlignment="Stretch"/>
-                                        <Border x:Name="Mark" Visibility="Collapsed" Background="{StaticResource Accent}"
-                                                BorderBrush="{StaticResource Surface}" BorderThickness="2" CornerRadius="9"
-                                                Width="30" Height="28" Margin="0,4,4,0" VerticalAlignment="Top" HorizontalAlignment="Right"
-                                                IsHitTestVisible="False">
-                                            <TextBlock Text="✓" FontSize="17" FontWeight="Bold" Foreground="{StaticResource AccentInk}"
-                                                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
-                                        </Border>
-                                    </Grid>
-                                </Border>
-                                <Border x:Name="SelectionOutline" Visibility="Collapsed" CornerRadius="10" BorderThickness="3"
-                                        BorderBrush="{StaticResource Accent}" IsHitTestVisible="False"/>
-                            </Grid>
-                            <ControlTemplate.Triggers>
-                                <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Accent}"/>
-                                </Trigger>
-                                <Trigger Property="IsKeyboardFocused" Value="True">
-                                    <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Accent}"/>
-                                </Trigger>
-                                <Trigger Property="IsChecked" Value="True">
-                                    <Setter TargetName="Card" Property="Background" Value="#F5DBC5"/>
-                                    <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
-                                    <Setter TargetName="SelectionOutline" Property="Visibility" Value="Visible"/>
-                                </Trigger>
-                            </ControlTemplate.Triggers>
-                        </ControlTemplate>
-                    </Setter.Value>
-                </Setter>
-            </Style>
         </ResourceDictionary>
     </Window.Resources>
     <Grid Background="{StaticResource Surface}">
@@ -213,26 +173,8 @@
                 </UniformGrid>
                 <ScrollViewer Grid.Row="3" x:Name="GalleryScroll" VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="妮姬头像列表">
-                    <ItemsControl x:Name="CatalogCards">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" ItemWidth="132" ItemHeight="192"/></ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <ToggleButton Style="{StaticResource CatalogTile}" Width="120" Height="184" Margin="0,0,12,8"
-                                              ToolTip="{Binding Name}"
-                                              AutomationProperties.Name="{Binding Name}"
-                                              IsChecked="{Binding Row.Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
-                                    <StackPanel>
-                                        <ContentControl Height="132" Content="{Binding}" ContentTemplate="{StaticResource Portrait}"
-                                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="3,4,3,0"/>
-                                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CatalogBadges}" Margin="3,4,0,4"/>
-                                    </StackPanel>
-                                </ToggleButton>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                    <ItemsControl x:Name="CatalogCards" ItemsPanel="{StaticResource CatalogGalleryPanel}"
+                                  ItemTemplate="{StaticResource CatalogGalleryItem}"/>
                 </ScrollViewer>
                 <TextBlock Grid.Row="3" x:Name="NoMatches" Text="暂无匹配角色" Visibility="Collapsed"
                            Foreground="{StaticResource Muted}" VerticalAlignment="Top" Margin="0,6,0,0"/>

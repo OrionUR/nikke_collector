@@ -75,6 +75,29 @@ function Test-NikkeText {
     return $false
 }
 
+function Test-NikkeLocationText {
+    param([string]$Read, [string]$Expected)
+    if (-not $Expected -or $Read.Length * 2 -lt $Expected.Length) { return $false }
+    if ($Read -ceq $Expected) { return $true }
+
+    # Count the longest ordered match, allowing OCR to insert or omit characters.
+    $matchesByLength = [int[]]::new($Expected.Length + 1)
+    foreach ($character in $Read.ToCharArray()) {
+        $previousDiagonal = 0
+        for ($i = 1; $i -lt $matchesByLength.Length; $i++) {
+            $previousRow = $matchesByLength[$i]
+            if ($character -ceq $Expected[$i - 1]) {
+                $matchesByLength[$i] = $previousDiagonal + 1
+            }
+            else {
+                $matchesByLength[$i] = [Math]::Max($previousRow, $matchesByLength[$i - 1])
+            }
+            $previousDiagonal = $previousRow
+        }
+    }
+    return ($matchesByLength[-1] * 2 -ge $Expected.Length)
+}
+
 function Test-NikkeLobbyArk {
     param([Drawing.Bitmap]$Image, [ref]$FailedReads)
 
@@ -125,22 +148,50 @@ function Get-NikkePage {
             }
         }
         { $_ -in @('Equipment','Skills') } {
-            if (-not (Test-NikkeText $Image @(3,30,118,40) '详细信息') -and
-                (Read-NikkeText $Image @(3,27,126,46) 3 Light) -notmatch '^详细.息$' -and
-                (Read-NikkeText $Image @(3,30,118,40) 2) -notmatch '^详细.息$') { return }
+            $titleStyles = @(
+                @{ Area = @(3,30,118,40); Scale = 2; Ink = 'Original' }
+                @{ Area = @(3,30,118,40); Scale = 3; Ink = 'Light' }
+                @{ Area = @(3,27,126,46); Scale = 3; Ink = 'Light' }
+            )
+            $titleReads = [Collections.Generic.List[string]]::new()
+            $titleConfirmed = $false
+            foreach ($style in $titleStyles) {
+                $title = Read-NikkeText $Image @style
+                if (Test-NikkeLocationText $title '详细信息') { $titleConfirmed = $true; break }
+                $titleReads.Add("「$title」")
+            }
+            if (-not $titleConfirmed) {
+                if ($null -ne $FailureDetail) {
+                    $FailureDetail.Value = "详情辅助标题与「详细信息」的匹配不足 50%。OCR $($titleReads -join ' / ')。"
+                }
+                return
+            }
+
             $expectedTab = if ($Expected -eq 'Equipment') { '装备' } else { '技能' }
+            $tabReads = [Collections.Generic.List[string]]::new()
+            $tabConfirmed = $false
             foreach ($offsetY in @(0,-50)) {
                 $label = @(2141,(929 + $offsetY),119,34)
-                if ((Read-NikkeText $Image $label 3 Light) -eq $expectedTab -or
-                    (Read-NikkeText $Image $label 2) -eq $expectedTab) {
-                    $signature = Get-NikkeRoleSignature $Image $offsetY
-                    if (-not $signature) { continue }
-                    return [pscustomobject]@{
-                        Page = $Expected
-                        OffsetY = $offsetY
-                        Signature = $signature
+                $light = Read-NikkeText $Image $label 3 Light
+                if ($light -cne $expectedTab) {
+                    $original = Read-NikkeText $Image $label 2
+                    if ($original -cne $expectedTab) {
+                        $tabReads.Add("y=$($label[1]) 亮字「$light」原色「$original」")
+                        continue
                     }
                 }
+                $tabConfirmed = $true
+                $signature = Get-NikkeRoleSignature $Image $offsetY
+                if (-not $signature) { continue }
+                return [pscustomobject]@{
+                    Page = $Expected
+                    OffsetY = $offsetY
+                    Signature = $signature
+                }
+            }
+            if ($null -ne $FailureDetail) {
+                $FailureDetail.Value = if ($tabConfirmed) { "已定位「$expectedTab」页签，右侧角色属性特征无法确认。" }
+                    else { "未确认「$expectedTab」页签。OCR $($tabReads -join ' / ')。" }
             }
         }
         'Gear' {
@@ -251,8 +302,13 @@ function Wait-NikkePage {
                             return $observation
                         }
                         $candidateSignature = $observation.Signature
+                        $failureDetail = '详情页尚未连续两次确认。'
                     }
-                    else { $candidateSignature = $null }
+                    else {
+                        $candidateSignature = $null
+                        $failureDetail = if (-not $same) { '详情页角色与点击前确认的角色不一致。' }
+                            else { '详情页仍显示上一个角色。' }
+                    }
                 }
                 if ($script:NikkeDiagnosticDirectory -and -not $NoDiagnostic -and $timeout.Elapsed.TotalSeconds -ge ($limit - 0.35)) {
                     $file = Join-Path $script:NikkeDiagnosticDirectory "等待失败-$Expected-$Part.png"

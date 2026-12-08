@@ -119,4 +119,114 @@
             </ItemsControl.ItemTemplate>
         </ItemsControl>
     </DataTemplate>
+
+    <Style x:Key="CatalogTile" TargetType="ToggleButton">
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToggleButton">
+                    <Grid>
+                        <Border x:Name="Card" Padding="2" CornerRadius="10" BorderThickness="1"
+                                Background="{StaticResource ControlFill}" BorderBrush="{StaticResource Line}">
+                            <Grid>
+                                <ContentPresenter HorizontalAlignment="Stretch"/>
+                                <Border x:Name="Mark" Visibility="Collapsed" Background="{StaticResource Accent}"
+                                        BorderBrush="{StaticResource Surface}" BorderThickness="2" CornerRadius="9"
+                                        Width="30" Height="28" Margin="0,4,4,0" VerticalAlignment="Top" HorizontalAlignment="Right"
+                                        IsHitTestVisible="False">
+                                    <TextBlock Text="✓" FontSize="17" FontWeight="Bold" Foreground="{StaticResource AccentInk}"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <Border x:Name="SelectionOutline" Visibility="Collapsed" CornerRadius="10" BorderThickness="3"
+                                BorderBrush="{StaticResource Accent}" IsHitTestVisible="False"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="Card" Property="Background" Value="#F5DBC5"/>
+                            <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="SelectionOutline" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <ItemsPanelTemplate x:Key="CatalogGalleryPanel"><WrapPanel Orientation="Horizontal" ItemWidth="132" ItemHeight="192"/></ItemsPanelTemplate>
+    <DataTemplate x:Key="CatalogGalleryItem">
+        <ToggleButton Style="{StaticResource CatalogTile}" Width="120" Height="184" Margin="0,0,12,8"
+                      ToolTip="{Binding Name}"
+                      AutomationProperties.Name="{Binding Name}"
+                      IsChecked="{Binding Row.Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+            <StackPanel>
+                <ContentControl Height="132" Content="{Binding}" ContentTemplate="{StaticResource Portrait}"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="3,4,3,0"/>
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CatalogBadges}" Margin="3,4,0,4"/>
+            </StackPanel>
+        </ToggleButton>
+    </DataTemplate>
+
+    <Style x:Key="RosterScrollBar" TargetType="{x:Type ScrollBar}">
+        <Setter Property="Width" Value="10"/>
+        <Setter Property="MinWidth" Value="0"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type ScrollBar}">
+                    <Grid Background="Transparent" Margin="0,1">
+                        <Grid.Resources>
+                            <Style x:Key="RosterPageButton" TargetType="{x:Type RepeatButton}">
+                                <Setter Property="Focusable" Value="False"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="{x:Type RepeatButton}">
+                                            <Border Background="Transparent"/>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </Grid.Resources>
+                        <Border Width="6" HorizontalAlignment="Center" Background="#F0E3D7"
+                                CornerRadius="3" IsHitTestVisible="False"/>
+                        <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command="{x:Static ScrollBar.PageUpCommand}" Style="{StaticResource RosterPageButton}"/>
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType="{x:Type Thumb}">
+                                            <Grid Background="Transparent">
+                                                <Border x:Name="Grip" Width="6" HorizontalAlignment="Center" Background="#B97E62" CornerRadius="3"/>
+                                            </Grid>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="Grip" Property="Background" Value="{StaticResource Accent}"/>
+                                                </Trigger>
+                                                <Trigger Property="IsDragging" Value="True">
+                                                    <Setter TargetName="Grip" Property="Background" Value="{StaticResource Accent}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command="{x:Static ScrollBar.PageDownCommand}" Style="{StaticResource RosterPageButton}"/>
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>

@@ -8,8 +8,8 @@ using System.Windows.Forms;
 using Microsoft.PowerShell;
 
 [assembly: AssemblyTitle("NIKKE Collector")]
-[assembly: AssemblyVersion("0.3.8.0")]
-[assembly: AssemblyInformationalVersion("0.3.8")]
+[assembly: AssemblyVersion("0.4.0.0")]
+[assembly: AssemblyInformationalVersion("0.4.0")]
 
 namespace NikkeCollector
 {
@@ -50,11 +50,10 @@ namespace NikkeCollector
 
         private static void RunCollector()
         {
-            string entry = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "NikkeCollector.ps1");
-            if (!File.Exists(entry))
-                throw new FileNotFoundException("找不到采集界面脚本，请在项目目录中启动程序。", entry);
+            string programDirectory = Path.GetDirectoryName(typeof(Program).Assembly.Location);
             InitialSessionState settings = InitialSessionState.CreateDefault2();
             settings.ExecutionPolicy = ExecutionPolicy.RemoteSigned;
+            using (PackagedRuntime runtime = new PackagedRuntime(programDirectory))
             using (Runspace runspace = RunspaceFactory.CreateRunspace(settings))
             {
                 runspace.ApartmentState = ApartmentState.STA;
@@ -63,7 +62,7 @@ namespace NikkeCollector
                 using (PowerShell session = PowerShell.Create())
                 {
                     session.Runspace = runspace;
-                    session.AddCommand(entry);
+                    session.AddCommand(runtime.Entry).AddParameter("ProgramDirectory", programDirectory);
                     session.Invoke();
                     if (session.HadErrors)
                         throw new InvalidOperationException(session.Streams.Error[0].ToString());

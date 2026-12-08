@@ -98,59 +98,7 @@
                                         <ScrollViewer x:Name="RosterScroll" MaxHeight="144" VerticalScrollBarVisibility="Auto"
                                                       HorizontalScrollBarVisibility="Disabled" Margin="0,9,0,0">
                                             <ScrollViewer.Resources>
-                                                <Style TargetType="{x:Type ScrollBar}">
-                                                    <Setter Property="Width" Value="10"/>
-                                                    <Setter Property="MinWidth" Value="0"/>
-                                                    <Setter Property="Template">
-                                                        <Setter.Value>
-                                                            <ControlTemplate TargetType="{x:Type ScrollBar}">
-                                                                <Grid Background="Transparent" Margin="0,1">
-                                                                    <Grid.Resources>
-                                                                        <Style x:Key="RosterPageButton" TargetType="{x:Type RepeatButton}">
-                                                                            <Setter Property="Focusable" Value="False"/>
-                                                                            <Setter Property="Template">
-                                                                                <Setter.Value>
-                                                                                    <ControlTemplate TargetType="{x:Type RepeatButton}">
-                                                                                        <Border Background="Transparent"/>
-                                                                                    </ControlTemplate>
-                                                                                </Setter.Value>
-                                                                            </Setter>
-                                                                        </Style>
-                                                                    </Grid.Resources>
-                                                                    <Border Width="6" HorizontalAlignment="Center" Background="#F0E3D7"
-                                                                            CornerRadius="3" IsHitTestVisible="False"/>
-                                                                    <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
-                                                                        <Track.DecreaseRepeatButton>
-                                                                            <RepeatButton Command="{x:Static ScrollBar.PageUpCommand}" Style="{StaticResource RosterPageButton}"/>
-                                                                        </Track.DecreaseRepeatButton>
-                                                                        <Track.Thumb>
-                                                                            <Thumb>
-                                                                                <Thumb.Template>
-                                                                                    <ControlTemplate TargetType="{x:Type Thumb}">
-                                                                                        <Grid Background="Transparent">
-                                                                                            <Border x:Name="Grip" Width="6" HorizontalAlignment="Center" Background="#B97E62" CornerRadius="3"/>
-                                                                                        </Grid>
-                                                                                        <ControlTemplate.Triggers>
-                                                                                            <Trigger Property="IsMouseOver" Value="True">
-                                                                                                <Setter TargetName="Grip" Property="Background" Value="{StaticResource Accent}"/>
-                                                                                            </Trigger>
-                                                                                            <Trigger Property="IsDragging" Value="True">
-                                                                                                <Setter TargetName="Grip" Property="Background" Value="{StaticResource Accent}"/>
-                                                                                            </Trigger>
-                                                                                        </ControlTemplate.Triggers>
-                                                                                    </ControlTemplate>
-                                                                                </Thumb.Template>
-                                                                            </Thumb>
-                                                                        </Track.Thumb>
-                                                                        <Track.IncreaseRepeatButton>
-                                                                            <RepeatButton Command="{x:Static ScrollBar.PageDownCommand}" Style="{StaticResource RosterPageButton}"/>
-                                                                        </Track.IncreaseRepeatButton>
-                                                                    </Track>
-                                                                </Grid>
-                                                            </ControlTemplate>
-                                                        </Setter.Value>
-                                                    </Setter>
-                                                </Style>
+                                                <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource RosterScrollBar}"/>
                                             </ScrollViewer.Resources>
                                             <ItemsControl x:Name="ConfirmedPortraits" AutomationProperties.Name="已确认的妮姬">
                                                 <ItemsControl.ItemsPanel>

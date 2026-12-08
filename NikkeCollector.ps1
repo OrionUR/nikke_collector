@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param()
+param([string]$ProgramDirectory = $PSScriptRoot)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework,System.Windows.Forms
@@ -22,7 +22,7 @@ try {
     $script:catalogRows = @(ConvertTo-NikkeCatalogRows $catalog)
     $dictionary = Read-NikkeDataDictionary $catalog
     $resourceDictionary = Read-NikkeResourceDictionary
-    $version = [version](Get-Item -LiteralPath (Join-Path $PSScriptRoot 'NikkeCollector.exe')).VersionInfo.ProductVersion
+    $version = [version](Get-Item -LiteralPath (Join-Path $ProgramDirectory 'NikkeCollector.exe')).VersionInfo.ProductVersion
 }
 catch {
     [void][Windows.MessageBox]::Show($_.Exception.GetBaseException().Message, 'NIKKE 采集器')
@@ -184,7 +184,7 @@ function Show-NikkeInstalledUpdate {
     }
     Add-NikkeActivity "已从 v$previous 更新到 v$version" -Update
     try {
-        $changelog = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'CHANGELOG.md'))
+        $changelog = [IO.File]::ReadAllText((Join-Path $ProgramDirectory 'CHANGELOG.md'))
         foreach ($change in (Get-NikkeUpdateChanges $changelog $previous $version)) {
             Add-NikkeActivity $change -Update
         }
@@ -378,18 +378,17 @@ function Show-NikkeRescanDialog {
     try {
         $prompt = Read-NikkeWindow (Join-Path $PSScriptRoot 'src\NikkeRescanDialog.xaml')
         $prompt.Owner = $dialog
-        $choices = $prompt.FindName('SkipChoices')
-        foreach ($name in $Names) {
-            $item = [Windows.Controls.CheckBox]::new()
-            $item.Content = $name
-            $item.IsChecked = $true
-            [void]$choices.Children.Add($item)
-        }
+        $rows = @(foreach ($row in $script:confirmedRows.Where({ $_.Name -in $Names })) {
+            $choice = $row.Copy()
+            $choice.Selected = $true
+            $choice
+        })
+        $prompt.FindName('SkipChoices').ItemsSource = @(foreach ($row in $rows) { New-NikkeCatalogCard $row })
         $setAll = {
             param($sender,$eventArgs)
             $window = [Windows.Window]::GetWindow($sender)
             $checked = $sender.Name -eq 'CheckAll'
-            foreach ($item in $window.FindName('SkipChoices').Children) { $item.IsChecked = $checked }
+            foreach ($card in $window.FindName('SkipChoices').ItemsSource) { $card.Row.Selected = $checked }
         }
         $prompt.FindName('CheckAll').Add_Click($setAll)
         $prompt.FindName('UncheckAll').Add_Click($setAll)
@@ -400,7 +399,7 @@ function Show-NikkeRescanDialog {
         })
         $ui.ModalShade.Visibility = 'Visible'
         if ($prompt.ShowDialog()) {
-            return [pscustomobject]@{ Skipped = [string[]]@($choices.Children | Where-Object IsChecked | ForEach-Object Content) }
+            return [pscustomobject]@{ Skipped = [string[]]@($rows | Where-Object Selected | ForEach-Object Name) }
         }
     }
     catch { Add-NikkeActivity "无法打开重采窗口。$($_.Exception.GetBaseException().Message)" }
@@ -860,7 +859,7 @@ function Start-NikkeReleaseTask {
         [pscustomobject]@{ Release = $candidate; Changes = $changes; NotesError = $notesError }
     }.ToString()).AddArgument($updatesScript).AddArgument($Operation).AddArgument($version).AddArgument(
         $script:availableRelease
-    ).AddArgument($PSScriptRoot).AddArgument($script:updateCancellation.Token)
+    ).AddArgument($ProgramDirectory).AddArgument($script:updateCancellation.Token)
     $script:updatePending = $script:updateWorker.BeginInvoke()
     Update-NikkeControls
     $updateTimer.Start()
@@ -868,7 +867,9 @@ function Start-NikkeReleaseTask {
 
 function Invoke-NikkeReleaseInstaller {
     param($Staged)
-    $installer = Join-Path $Staged.Payload 'src\InstallCollectorUpdate.ps1'
+    $installer = if ('NikkeCollector.PackagedRuntime' -as [type]) {
+        [NikkeCollector.PackagedRuntime]::PrepareInstaller($Staged.Payload,$Staged.Stage)
+    } else { Join-Path $Staged.Payload 'src\InstallCollectorUpdate.ps1' }
     if (-not [IO.File]::Exists($installer)) { throw '更新包缺少安装入口。' }
     $arguments = @($installer,$Staged.Payload,$Staged.Target) | ForEach-Object { "'" + $_.Replace("'","''") + "'" }
     $command = "& $($arguments[0]) -Payload $($arguments[1]) -Target $($arguments[2]) -ParentProcess $PID -PreviousVersion '$version'"
