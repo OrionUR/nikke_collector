@@ -52,11 +52,14 @@ if (-not $token) { throw '未找到 Gitee 私人令牌。请配置 Windows Git �
 
 $headers = @{ Authorization = "Bearer $token"; Accept = 'application/json' }
 $lookup = "$script:NikkeReleaseBase/releases/tags/$tag"
+$release = $null
 try {
     $release = Invoke-RestMethod -UseBasicParsing -Headers $headers -TimeoutSec 20 -Uri $lookup
 }
 catch {
     if ([int]$_.Exception.Response.StatusCode -ne 404) { throw }
+}
+if ($null -eq $release -or ($release -is [string] -and $release.Trim() -ceq 'null')) {
     $notes = '下载 Windows x64 ZIP，解压后以管理员身份运行 NikkeCollector.exe。v0.3.1 及更早版本请手动安装一次，以切换到 Gitee 更新源。'
     $releaseFields = @{
         tag_name = $tag; target_commitish = 'main'; name = "NIKKE 采集器 v$version"; body = $notes; prerelease = $true
