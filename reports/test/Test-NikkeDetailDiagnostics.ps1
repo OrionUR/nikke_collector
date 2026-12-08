@@ -1,7 +1,8 @@
-﻿[CmdletBinding()]
+﻿[CmdletBinding(DefaultParameterSetName='Detail')]
 param(
-    [Parameter(Mandatory)][string]$DetailArchive,
-    [Parameter(Mandatory)][string]$CoreSkillArchive
+    [Parameter(Mandatory,ParameterSetName='Detail')][string]$DetailArchive,
+    [Parameter(Mandatory,ParameterSetName='Detail')][string]$CoreSkillArchive,
+    [Parameter(Mandatory,ParameterSetName='Fields')][string]$FieldArchive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -41,6 +42,87 @@ function Use-NikkeDetailEvidence {
         finally { $image.Dispose() }
     }
     finally { $buffer.Dispose(); $stream.Dispose() }
+}
+
+if ($PSCmdlet.ParameterSetName -ceq 'Fields') {
+    . (Join-Path $project 'src\AccountResources.ps1')
+    $expectedAffixes = @{
+        '00001' = '优越代码伤害增加/24.96%'
+        '00003' = '优越代码伤害增加/23.56%'
+        '00005' = '优越代码伤害增加/19.35%'
+        '00007' = ''
+        '00011' = '优越代码伤害增加/22.15%'
+        '00013' = ''
+        '00015' = '暴击伤害增加/13.50%'
+        '00017' = ''
+        '00019' = '优越代码伤害增加/20.75%'
+        '00021' = '优越代码伤害增加/24.96%'
+        '00023' = '优越代码伤害增加/20.75%'
+        '00025' = '优越代码伤害增加/22.15%'
+        '00027' = ''
+        '00029' = '暴击率增加/3.66%'
+        '00031' = ''
+        '00033' = ''
+        '00035' = ''
+        '00037' = '暴击率增加/2.98%'
+        '00039' = '优越代码伤害增加/23.56%'
+        '00041' = ''
+        '00043' = '优越代码伤害增加/23.56%'
+        '00045' = ''
+        '00047' = ''
+        '00049' = '优越代码伤害增加/23.56%'
+        '00051' = ''
+        '00055' = ''
+        '00057' = '优越代码伤害增加/29.16%'
+        '00059' = '优越代码伤害增加/16.55%'
+        '00063' = '优越代码伤害增加/22.15%'
+    }
+    $fields = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $FieldArchive).Path)
+    try {
+        $captureLog = $fields.GetEntry('capture.log')
+        if (-not $captureLog -or $captureLog.Length -gt 128KB) { throw '诊断包缺少有效的运行日志。' }
+        $reader = [IO.StreamReader]::new($captureLog.Open(),[Text.Encoding]::UTF8)
+        try { $log = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $cases = [regex]::Matches($log,'条词条读取失败。[^\r\n]*?x=(?<x>\d+), y=(?<y>\d+), w=\d+, h=\d+。 截图 (?<png>(?<id>\d{5})-Read-[^、\r\n]+\.png)')
+        if ($cases.Count -ne $expectedAffixes.Count) { throw '诊断包的装备词条样张数量不符。' }
+        $checked = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($case in $cases) {
+            $id = $case.Groups['id'].Value
+            if (-not $expectedAffixes.ContainsKey($id) -or -not $checked.Add($id)) {
+                throw "装备词条样张编号异常。$id"
+            }
+            $origin = @([int]$case.Groups['x'].Value, [int]$case.Groups['y'].Value)
+            Use-NikkeDetailEvidence $fields $case.Groups['png'].Value {
+                param($image)
+                $observation = [pscustomobject]@{ Frame = [pscustomobject]@{ Image = $image } }
+                $actual = (Read-NikkeGearRow $observation ($origin[1] + 26)) -join '/'
+                if ($actual -cne $expectedAffixes[$id]) {
+                    throw "词条样张 $id 应读为「$($expectedAffixes[$id])」，实际为「$actual」。"
+                }
+            } -Origin $origin
+        }
+
+        $coreLevels = [ordered]@{ '00009' = @(7,'3 星 + 04'); '00053' = @(10,'3 星 + MAX'); '00061' = @(10,'3 星 + MAX') }
+        foreach ($core in $coreLevels.GetEnumerator()) {
+            Use-NikkeDetailEvidence $fields "$($core.Key)-Read-星级-Crop-*.png" {
+                param($image)
+                $actual = Read-NikkeStarLevel $image
+                if ($actual.Stars -ne $core.Value[0] -or $actual.Display -cne $core.Value[1]) {
+                    throw "星级样张 $($core.Key) 应读为 $($core.Value[1])。"
+                }
+            } -Origin @(2295,222)
+        }
+        Use-NikkeDetailEvidence $fields '00001-Read-Outpost-Crop-*.png' {
+            param($image)
+            $rates = Read-NikkeOutpostRates $image
+            if ($rates.credit -ne 1060 -or $rates.battleData -ne 10726 -or $rates.coreDust -ne 105) {
+                throw '防御前哨基地产出应读为信用点 1060、战斗数据辑 10726、芯尘 105。'
+            }
+        } -Origin @(1315,615)
+    }
+    finally { $fields.Dispose() }
+    '29 张装备词条、3 张核心强化和 1 张前哨基地产出原图通过回归。'
+    return
 }
 
 foreach ($text in '详细信息','详细信患','详细','详息') {

@@ -307,6 +307,13 @@ function Read-NikkeStarLevel {
             return @{ Stars = 3 + [int]$core; Display = "3 星 + $core" }
         }
     }
+    if ($glyphs.Count -eq 3) {
+        try {
+            $letters = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.coreMax })
+            if ($letters -ceq 'MAX') { return @{ Stars = 10; Display = '3 星 + MAX' } }
+        }
+        catch [System.Management.Automation.RuntimeException] {}
+    }
     throw "核心强化数字无法确认（$($reads -join ' / ')）。"
 }
 
@@ -334,10 +341,8 @@ function Read-NikkeGlyph {
     return $best
 }
 
-function Read-NikkePercentage {
-    param([System.Drawing.Bitmap]$Image, [int]$Center)
-    $area = [Drawing.Rectangle]::new(1282, ($Center - 13), 186, 27)
-    $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, $area, 'GearValue'))
+function ConvertFrom-NikkePercentageGlyphs {
+    param([NikkeCollector.Glyph[]]$Glyphs)
     for ($i = $glyphs.Count - 1; $i -gt 0; $i--) {
         if ($glyphs[$i].Bounds.Left - $glyphs[$i - 1].Bounds.Right -gt 18) {
             $glyphs = @($glyphs[$i..($glyphs.Count - 1)])
@@ -368,6 +373,40 @@ function Read-NikkePercentage {
     return $read
 }
 
+function Read-NikkePercentage {
+    param([System.Drawing.Bitmap]$Image, [int]$Center)
+    $area = [Drawing.Rectangle]::new(1282, ($Center - 13), 186, 27)
+    $glyphs = [NikkeCollector.Glyphs]::Segment($Image, $area, 'GearValue')
+    try { return ConvertFrom-NikkePercentageGlyphs $glyphs }
+    catch {
+        $originalFailure = $_
+        # Extract blue text separately when the normal mask loses its decimal point.
+        $reads = @(foreach ($strength in 55,75) {
+            $blueGlyphs = [NikkeCollector.ResourceVision]::RateDigits($Image, $area, 'Blue', $strength)
+            try { ConvertFrom-NikkePercentageGlyphs $blueGlyphs } catch {}
+        })
+        if ($reads.Count -eq 2 -and $reads[0] -ceq $reads[1]) { return $reads[0] }
+        throw $originalFailure
+    }
+}
+
+function Test-NikkeEmptyAffix {
+    param([System.Drawing.Bitmap]$Image, [int]$Center)
+    $textArea = [Drawing.Rectangle]::new(1214, ($Center - 15), 113, 30)
+    $icon = [NikkeCollector.Glyphs]::DescribeMutedIcon($Image, $textArea)
+    $sample = $script:GlyphProfiles.emptyAffix
+    if (-not $icon -or [NikkeCollector.Glyphs]::Distance($icon, $sample.shape, $sample.aspect) -gt 0.18) {
+        return $false
+    }
+
+    # An empty slot has centered text and no separate name or percentage.
+    $left = [Drawing.Rectangle]::new(1093, ($Center - 11), 112, 24)
+    $tail = [Drawing.Rectangle]::new(1335, ($Center - 11), 126, 24)
+    return (-not [NikkeCollector.Glyphs]::DescribeMutedIcon($Image, $left) -and
+        [NikkeCollector.Glyphs]::Segment($Image, $tail, 'GearValue').Count -eq 0 -and
+        [NikkeCollector.ResourceVision]::RateDigits($Image, $tail, 'Blue', 55).Count -eq 0)
+}
+
 function Read-NikkeAffix {
     param([System.Drawing.Bitmap]$Image, [int]$Center)
     foreach ($area in @(,@(1089,($Center-16),192,32) + ,@(1087,($Center-19),209,32))) {
@@ -389,6 +428,24 @@ function Read-NikkeAffix {
             }
         }
     }
+    if (Test-NikkeEmptyAffix $Image $Center) { return }
+
+    $nameAreas = @(
+        ,@(1096,($Center - 14),187,28) +
+        ,@(1096,($Center - 12),179,26) +
+        ,@(1100,($Center - 13),174,27)
+    )
+    $candidates = @(foreach ($area in $nameAreas) {
+        foreach ($scale in 3,4,5,6) {
+            $nameText = (Read-NikkeText $Image $area $scale).Replace('晷击伤害增加','暴击伤害增加')
+            foreach ($label in $script:AffixNames) {
+                if ($nameText.Contains($label)) { $label }
+            }
+        }
+    })
+    $labels = @($candidates | Select-Object -Unique)
+    if ($labels.Count -eq 1) { return ,@($labels[0], (Read-NikkePercentage $Image $Center)) }
+    if ($labels.Count -gt 1) { throw "词条名称读数冲突（$($labels -join ' / ')）。" }
     throw "无法确认词条名称或空槽（OCR 为 $text）。"
 }
 

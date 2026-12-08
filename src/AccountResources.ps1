@@ -174,20 +174,25 @@ function Read-NikkeOutpostRates {
         @{ Key = 'coreDust'; Ink = 'Red'; Area = @(1514,709,53,29) }
     )) {
         $area = [Drawing.Rectangle]::new($entry.Area[0], $entry.Area[1], $entry.Area[2], $entry.Area[3])
-        $reads = foreach ($strength in 80,86,92) {
+        $strengths = if ($entry.Key -ceq 'battleData') { 80,86,92,90 } else { 80,86,92 }
+        $reads = [Collections.Generic.List[string]]::new()
+        foreach ($strength in $strengths) {
             $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image, $area, $entry.Ink, $strength) |
                 Where-Object { $_.Bounds.Height -ge 11 })
             if (-not $digits.Count) { continue }
             try {
-                -join ($digits | ForEach-Object { Read-NikkeGlyph $_ $script:NikkeRateDigits })
+                $value = -join ($digits | ForEach-Object { Read-NikkeGlyph $_ $script:NikkeRateDigits })
             }
-            catch {}
+            catch { continue }
+            if ($reads.Contains($value)) {
+                $rates[$entry.Key] = [long]$value
+                break
+            }
+            $reads.Add($value)
         }
-        $ranks = @($reads | Group-Object | Sort-Object Count -Descending)
-        if (-not $ranks.Count -or $ranks[0].Count -lt 2) {
+        if (-not $rates.Contains($entry.Key)) {
             throw "无法确认前哨基地的 $($script:NikkeMaterialNames[$entry.Key]) 产出（$($reads -join ' / ')）。"
         }
-        $rates[$entry.Key] = [long]$ranks[0].Name
     }
     return $rates
 }
