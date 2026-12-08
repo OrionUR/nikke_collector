@@ -65,6 +65,7 @@ $script:activityLines = [Collections.Generic.List[string]]::new()
 $script:updateLines = [Collections.Generic.List[object]]::new()
 $settings = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'NikkeCollector'
 $selectionPath = Join-Path $settings 'selection.txt'
+$captureModePath = Join-Path $settings 'capture-mode.json'
 $syncStatePath = Join-Path $settings 'data-code-state.xml'
 $firstUsePath = Join-Path $settings 'first-use-shown.txt'
 $engineScript = Join-Path $PSScriptRoot 'Collect-Nikke.ps1'
@@ -216,6 +217,30 @@ function Update-NikkeControls {
     $ui.OpenAckButton.IsEnabled = $available -and $needsReceipt
     $ui.CodeLine.Visibility = if ($available -and ($ui.CodeBox.Text -or $needsReceipt)) { 'Visible' } else { 'Collapsed' }
     $log.SaveDiagnostics.IsEnabled = $available -and $null -ne $script:diagnosticRun
+}
+
+function Restore-NikkeCaptureMode {
+    if (-not [IO.File]::Exists($captureModePath)) { return }
+    $saved = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($captureModePath))
+    if ($saved.Characters -is [bool]) { $ui.CollectCharacters.IsChecked = $saved.Characters }
+    if ($saved.Resources -is [bool]) { $ui.CollectResources.IsChecked = $saved.Resources }
+}
+
+function Save-NikkeCaptureMode {
+    $mode = [ordered]@{
+        Characters = [bool]$ui.CollectCharacters.IsChecked
+        Resources = [bool]$ui.CollectResources.IsChecked
+    }
+    [void][IO.Directory]::CreateDirectory($settings)
+    $temporary = Join-Path $settings ('capture-mode-{0}.tmp' -f [Guid]::NewGuid())
+    try {
+        [IO.File]::WriteAllText($temporary, (ConvertTo-Json -InputObject $mode -Compress))
+        if ([IO.File]::Exists($captureModePath)) { [IO.File]::Replace($temporary, $captureModePath, [NullString]::Value) }
+        else { [IO.File]::Move($temporary, $captureModePath) }
+    }
+    finally {
+        if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
 }
 
 function Show-NikkeSelectedResult {
@@ -390,9 +415,16 @@ $ui.ConfirmedPortraits.AddHandler(
     [Windows.RoutedEventHandler]{ Open-NikkeRosterPicker }
 )
 $ui.EmptySelection.Add_Click({ Open-NikkeRosterPicker })
+try { Restore-NikkeCaptureMode }
+catch { Add-NikkeActivity "无法读取采集选项。$($_.Exception.GetBaseException().Message)" }
+$captureModeChanged = {
+    Update-NikkeControls
+    try { Save-NikkeCaptureMode }
+    catch { Add-NikkeActivity "无法保存采集选项。$($_.Exception.GetBaseException().Message)" }
+}
 foreach ($mode in $ui.CollectCharacters,$ui.CollectResources) {
-    $mode.Add_Checked({ Update-NikkeControls })
-    $mode.Add_Unchecked({ Update-NikkeControls })
+    $mode.Add_Checked($captureModeChanged)
+    $mode.Add_Unchecked($captureModeChanged)
 }
 $log.ViewCharacters.Add_Checked({ Select-NikkeResultKind })
 $log.ViewResources.Add_Checked({ Select-NikkeResultKind -Resources })

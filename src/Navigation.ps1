@@ -52,9 +52,26 @@ function Assert-NikkeRunning {
 }
 
 function Test-NikkeText {
-    param([System.Drawing.Bitmap]$Image, [int[]]$Area, [string]$Text)
-    return ((Read-NikkeText $Image $Area 2) -ceq $Text -or
-            (Read-NikkeText $Image $Area 3 Light) -ceq $Text)
+    param(
+        [System.Drawing.Bitmap]$Image,
+        [int[]]$Area,
+        [string[]]$Text,
+        [switch]$RetryLargerOriginal,
+        [ref]$FailedReads
+    )
+    $original = Read-NikkeText $Image $Area 2
+    if ($original -cin $Text) { return $true }
+    $light = Read-NikkeText $Image $Area 3 Light
+    if ($light -cin $Text) { return $true }
+    if ($RetryLargerOriginal) {
+        $larger = Read-NikkeText $Image $Area 3
+        if ($larger -cin $Text) { return $true }
+    }
+    if ($null -ne $FailedReads) {
+        $FailedReads.Value = "2×原色「$original」，3×亮字「$light」"
+        if ($RetryLargerOriginal) { $FailedReads.Value += "，3×原色「$larger」" }
+    }
+    return $false
 }
 
 function Test-NikkeListToggle {
@@ -64,7 +81,7 @@ function Test-NikkeListToggle {
 }
 
 function Get-NikkePage {
-    param([System.Drawing.Bitmap]$Image, [string]$Expected)
+    param([System.Drawing.Bitmap]$Image, [string]$Expected, [ref]$FailureDetail)
     switch ($Expected) {
         { $_ -in @('ResourceLobby','Inventory','Consumables','Materials','InventoryDetail','Outpost') } {
             return Get-NikkeResourcePage $Image $Expected
@@ -132,11 +149,17 @@ function Get-NikkePage {
             }
         }
         'Collection' {
-            if (((Test-NikkeText $Image @(9,30,102,43) '收藏品') -or
-                 (Test-NikkeText $Image @(9,30,102,43) '珍藏品')) -and
-                (Test-NikkeText $Image @(75,1336,77,49) '返回')) {
+            $reads = ''
+            $titles = @('收藏品','珍藏品')
+            $titleMatches = Test-NikkeText $Image @(9,30,102,43) $titles -RetryLargerOriginal -FailedReads ([ref]$reads)
+            if (-not $titleMatches) {
+                if ($null -ne $FailureDetail) { $FailureDetail.Value = "收藏品页标题校验失败。OCR $reads。" }
+                return
+            }
+            if (Test-NikkeText $Image @(75,1336,77,49) '返回' -FailedReads ([ref]$reads)) {
                 return [pscustomobject]@{ Page = $Expected }
             }
+            if ($null -ne $FailureDetail) { $FailureDetail.Value = "收藏品页「返回」按钮校验失败。OCR $reads。" }
         }
     }
 }
@@ -157,13 +180,15 @@ function Wait-NikkePage {
     $candidateSignature = $null
     $recordFailure = $script:NikkeCaptureDiagnostics -and (-not $Quick -or $Expected -ne 'Search')
     $lastFrame = $null
+    $failureDetail = $null
     try {
         do {
             Assert-NikkeRunning $Cancellation
             $frame = [NikkeCollector.Desktop]::Capture($Window)
             $accepted = $false
             try {
-                $observation = Get-NikkePage $frame.Image $Expected
+                $failureDetail = $null
+                $observation = Get-NikkePage $frame.Image $Expected -FailureDetail ([ref]$failureDetail)
                 if ($null -ne $observation) {
                     if ($Part -and $observation.Part -cne $Part) {
                         throw "打开了 $($observation.Part) 装备，预期为 $Part。"
@@ -201,7 +226,9 @@ function Wait-NikkePage {
             }
             Start-Sleep -Milliseconds 200
         } while ($timeout.Elapsed.TotalSeconds -lt $limit)
-        if ($lastFrame) { Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $lastFrame "Waiting-$Expected" -Failure }
+        if ($lastFrame) {
+            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $lastFrame "Waiting-$Expected" -Failure -Detail $failureDetail
+        }
     }
     catch {
         if ($lastFrame -and $_.Exception.GetBaseException() -isnot [OperationCanceledException]) {
@@ -250,7 +277,7 @@ function Move-NikkePage {
     for ($attempt = 0; $attempt -lt $attempts; $attempt++) {
         $current = Wait-NikkePage $window $From.Page $Cancellation -Part $From.Part -SameRole $From.Signature -Quick
         if ($null -eq $current) {
-            if ($attempt -eq 0) { throw "点击前页面发生变化（预期 $($From.Page)）。" }
+            if ($attempt -eq 0) { throw "点击前无法确认页面（预期 $($From.Page)）。" }
             break
         }
         try {

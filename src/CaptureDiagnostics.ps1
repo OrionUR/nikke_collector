@@ -30,7 +30,7 @@ function Remove-NikkeDiagnosticRun {
 }
 
 function Write-NikkeDiagnosticFrame {
-    param($State,$Frame,[string]$Page,[switch]$Failure)
+    param($State,$Frame,[string]$Page,[switch]$Failure,[string]$Detail)
     if (-not $State -or $State.WriteFailed) { return }
     try {
         $State.Sequence++
@@ -40,6 +40,9 @@ function Write-NikkeDiagnosticFrame {
         $filename = '{0:D5}-{1}-{2:HHmmssfff}-{3}x{4}.{5}' -f
             $State.Sequence,$label,[DateTimeOffset]::Now,$Frame.Client.Width,$Frame.Client.Height,$extension
         $Frame.Image.Save((Join-Path $State.Directory $filename),$format)
+        if ($Detail) {
+            Write-Information -MessageData "$label。$Detail 截图 $filename。" -InformationAction Continue
+        }
     }
     catch {
         $State.WriteFailed = $true
