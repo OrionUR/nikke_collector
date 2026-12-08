@@ -60,7 +60,7 @@ function Test-NikkeSearchText {
 
 function Wait-NikkeSearchText {
     param([IntPtr]$Window, [string]$Text, [Threading.CancellationToken]$Cancellation, [double]$Seconds)
-    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $watch = Start-NikkeCaptureClock
     do {
         $search = Wait-NikkePage $Window 'Search' $Cancellation -Quick
         if ($search) {
@@ -98,8 +98,10 @@ function Submit-NikkeSearch {
                 break
             }
             if (-not (Test-NikkeSearchText $search.Frame.Image $hint)) {
-                Assert-NikkeRunning $Cancellation
-                [NikkeCollector.Desktop]::Click($search.Frame, 1458, 418)
+                Invoke-NikkeInput $search $Cancellation {
+                    param($frame)
+                    [NikkeCollector.Desktop]::Click($frame, 1458, 418)
+                }
                 $waitAfterClear = $true
             }
         }
@@ -109,7 +111,7 @@ function Submit-NikkeSearch {
         if (-not $empty) { continue }
         if ($waitAfterClear) {
             $empty.Frame.Dispose()
-            $settling = [Diagnostics.Stopwatch]::StartNew()
+            $settling = Start-NikkeCaptureClock
             while ($settling.ElapsedMilliseconds -lt 2000) {
                 Assert-NikkeRunning $Cancellation
                 if ($Cancellation.WaitHandle.WaitOne(50)) { break }
@@ -120,11 +122,13 @@ function Submit-NikkeSearch {
             if (-not $empty) { continue }
         }
         try {
-            Assert-NikkeRunning $Cancellation
-            [NikkeCollector.Desktop]::Click($empty.Frame, 1210, 418)
-            Start-Sleep -Milliseconds 230
-            Assert-NikkeRunning $Cancellation
-            [NikkeCollector.Desktop]::TypeText($empty.Frame, $Query)
+            Invoke-NikkeInput $empty $Cancellation {
+                param($frame)
+                [NikkeCollector.Desktop]::Click($frame, 1210, 418)
+                Start-Sleep -Milliseconds 230
+                Assert-NikkeRunning $Cancellation
+                [NikkeCollector.Desktop]::TypeText($frame, $Query)
+            }
         }
         finally { $empty.Frame.Dispose() }
         # The placeholder can reappear before a roster reload accepts input.
@@ -135,8 +139,10 @@ function Submit-NikkeSearch {
         throw [FormatException]::new("未能确认搜索框已输入「$Query」。")
     }
     try {
-        Assert-NikkeRunning $Cancellation
-        [NikkeCollector.Desktop]::Click($typed.Frame, 1527, 418)
+        Invoke-NikkeInput $typed $Cancellation {
+            param($frame)
+            [NikkeCollector.Desktop]::Click($frame, 1527, 418)
+        }
         if ($script:NikkeCaptureDiagnostics) { Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $typed.Frame 'SearchQuery' }
     }
     finally { $typed.Frame.Dispose() }
@@ -146,7 +152,7 @@ function Submit-NikkeSearch {
 function Find-NikkeSearchHits {
     param([IntPtr]$Window, [string]$Query, [Threading.CancellationToken]$Cancellation)
     Submit-NikkeSearch $Window $Query $Cancellation
-    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $watch = Start-NikkeCaptureClock
     do {
         $result = Wait-NikkePage $Window 'Search' $Cancellation -Quick
         if ($result) {
@@ -194,7 +200,10 @@ function Invoke-NikkeSelectedNavigation {
     try {
         foreach ($x in 996,1084,1172,1266,1340) {
             if (Test-NikkeListToggle $list.Frame.Image $x) {
-                [NikkeCollector.Desktop]::Click($list.Frame, $x, 286)
+                Invoke-NikkeInput $list $Cancellation {
+                    param($frame)
+                    [NikkeCollector.Desktop]::Click($frame, $x, 286)
+                }
                 Start-Sleep -Milliseconds 300
                 $updated = Wait-NikkePage $window 'List' $Cancellation
                 $list.Frame.Dispose()

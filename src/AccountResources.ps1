@@ -281,7 +281,10 @@ function Read-NikkeInventoryTab {
     $views = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $current = $null
     try {
-        [NikkeCollector.Desktop]::Scroll($Page.Frame, 2200, 725, 40)
+        Invoke-NikkeInput $Page $Cancellation {
+            param($frame)
+            [NikkeCollector.Desktop]::Scroll($frame, 2200, 725, 40)
+        }
         for ($pass = 0; $pass -lt 100; $pass++) {
             Assert-NikkeRunning $Cancellation
             Start-Sleep -Milliseconds 800
@@ -348,7 +351,10 @@ function Read-NikkeInventoryTab {
             if (($isMaterials -and $items.Count -eq $script:NikkeMaterialNames.Count) -or $tiles[-1].Card.Y -lt 1040) {
                 return $items
             }
-            [NikkeCollector.Desktop]::Scroll($current.Frame, 2200, 725, -1)
+            Invoke-NikkeInput $current $Cancellation {
+                param($frame)
+                [NikkeCollector.Desktop]::Scroll($frame, 2200, 725, -1)
+            }
             $current.Frame.Dispose()
             $current = $null
         }

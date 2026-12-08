@@ -4,13 +4,15 @@ param(
     [Threading.CancellationToken]$Cancellation = [Threading.CancellationToken]::None,
     [string]$DiagnosticDirectory,
     [Parameter(ParameterSetName='Characters')][ValidateNotNullOrEmpty()][string[]]$Names,
-    [Parameter(Mandatory,ParameterSetName='Account')][switch]$AccountResources
+    [Parameter(Mandatory,ParameterSetName='Account')][switch]$AccountResources,
+    $Pause
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'src\Initialize.ps1') -RequireAdministrator
 . (Join-Path $PSScriptRoot 'src\CaptureDiagnostics.ps1')
 . (Join-Path $PSScriptRoot 'src\Navigation.ps1')
 . (Join-Path $PSScriptRoot 'src\Recognition.ps1')
+$script:NikkeCapturePause = $Pause
 $script:NikkeCaptureDiagnostics = $null
 if ($DiagnosticDirectory) {
     $script:NikkeCaptureDiagnostics = @{ Directory = $DiagnosticDirectory; Sequence = 0; WriteFailed = $false }

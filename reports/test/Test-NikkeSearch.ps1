@@ -65,6 +65,7 @@ namespace NikkeCollector
     }
 }
 '@
+. (Join-Path $project 'src\CaptureControls.ps1')
 . (Join-Path $project 'src\Search.ps1')
 function Assert-NikkeRunning {
     param($Cancellation)

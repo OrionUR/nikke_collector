@@ -30,7 +30,7 @@ catch {
 }
 
 $ui = @{}
-foreach ($control in @('StartButton','StopButton','CollectCharacters','CollectResources','UpdateButton','CountText','StatusText','Progress',
+foreach ($control in @('StartButton','PauseButton','StopButton','CollectCharacters','CollectResources','UpdateButton','CountText','StatusText','Progress',
     'VersionText','CatalogSource','SelectedCount','EmptySelection','RosterScroll','ConfirmedPortraits','PortraitHint',
     'CodeLine','CodeBox','CopyCodeButton','OpenAckButton','AckDialogShade','MainViewport','MainLayout')) {
     $ui[$control] = $dialog.FindName($control)
@@ -45,12 +45,37 @@ foreach ($control in @('CaptureTabs','ActivityTab','ResultTab','Activity','Resul
 $log.ResultRoles.DisplayMemberPath = 'Label'
 $noticeTitle = $notice.FindName('NoticeTitle')
 $noticeProgress = $notice.FindName('NoticeProgress')
+$noticePauseKey = $notice.FindName('NoticePauseKey')
+$noticePauseText = $notice.FindName('NoticePauseText')
 $script:noticeHandle = [IntPtr]::Zero
 $notice.Add_SourceInitialized({
     $script:noticeHandle = [Windows.Interop.WindowInteropHelper]::new($notice).Handle
     [NikkeCollector.Desktop]::ConfigureCaptureNotice($script:noticeHandle)
 })
 $script:capturePending = $null
+$script:capturePause = $null
+$script:captureHotkey = $false
+$script:dialogHandle = [IntPtr]::Zero
+$dialog.Add_SourceInitialized({
+    $script:dialogHandle = [Windows.Interop.WindowInteropHelper]::new($dialog).Handle
+    $source = [Windows.Interop.HwndSource]::FromHwnd($script:dialogHandle)
+    $source.AddHook([Windows.Interop.HwndSourceHook]{
+        param($window, $message, $wParam, $lParam, [ref]$handled)
+        if ($script:capturePending -and -not $script:capturePending.IsCompleted -and
+            [NikkeCollector.Desktop]::ForegroundGame() -ne [IntPtr]::Zero) {
+            if ($message -eq 0x0312 -and $wParam.ToInt32() -eq [NikkeCollector.Desktop]::PauseHotkeyId) {
+                Switch-NikkeCapturePause
+                $handled.Value = $true
+            }
+            elseif ($message -eq 0x0021) {
+                # WM_MOUSEACTIVATE. Deliver the click without taking focus from the game.
+                $handled.Value = $true
+                return [IntPtr]3
+            }
+        }
+        return [IntPtr]::Zero
+    })
+})
 $script:updatePending = $null
 $script:updateOperation = $null
 $script:availableRelease = $null
@@ -124,7 +149,7 @@ function Show-NikkeFirstUse {
         '2. 采集妮姬时，先点「点击选择妮姬」选人。勾选需要的采集项，再点「开始采集」。'
         '3. 采集完成后，点击「复制数据码」，把数据码发给 QQ 机器人。'
         '4. 收到妮姬数据的 ACK 码后，在弹窗中粘贴并确认。可点击「填写 ACK」重新打开弹窗。'
-        '5. 点击「停止」可结束本轮任务。游戏在前台时，按 F8。'
+        '5. 点击「暂停」或「继续」控制本轮任务。游戏在前台时，按 F7 暂停或继续，按 F8 停止。'
     )) { Add-NikkeActivity $line }
     try {
         [void][IO.Directory]::CreateDirectory($settings)
@@ -207,6 +232,9 @@ function Update-NikkeControls {
     $needsReceipt = $null -ne $script:pendingReceipt
     $ui.StartButton.IsEnabled = $available -and ($characters -or $ui.CollectResources.IsChecked)
     $ui.StopButton.IsEnabled = $running -and -not $script:capturePending.IsCompleted -and -not $script:captureCancellation.IsCancellationRequested
+    $pauseState = $script:capturePause.State
+    $ui.PauseButton.IsEnabled = $ui.StopButton.IsEnabled -and $pauseState -in 'Running','Paused','RestoreRequired'
+    $ui.PauseButton.Content = if ($pauseState -in 'Paused','Resuming','RestoreRequired') { '继续' } else { '暂停' }
     $ui.CollectCharacters.IsEnabled = $available
     $ui.CollectResources.IsEnabled = $available
     $ui.ConfirmedPortraits.IsEnabled = $available
@@ -537,22 +565,29 @@ function Start-NikkeCapture {
     $ui.Progress.Visibility = 'Visible'
     $ui.StatusText.Text = '正在启动采集'
     Add-NikkeActivity $ui.StatusText.Text -Diagnostic
-    $noticeTitle.Text = '正在启动采集'
+    $script:captureMessage = $ui.StatusText.Text
+    $script:noticePhase = $script:captureMessage
+    $script:shownPauseState = $null
+    $noticeTitle.Text = $script:noticePhase
     $noticeProgress.Visibility = 'Collapsed'
     $script:noticeUnavailable = $false
     $script:messageIndex = 0
     $script:captureCancellation = [Threading.CancellationTokenSource]::new()
+    $script:capturePause = [NikkeCollector.CapturePause]::new()
     $script:captureWorker = [PowerShell]::Create()
     [void]$script:captureWorker.AddScript({
-        param($SessionScript,$Collector,$Cancellation,[string[]]$Names,[bool]$Resources,[string]$DiagnosticDirectory)
+        param($SessionScript,$Collector,$Cancellation,[string[]]$Names,[bool]$Resources,[string]$DiagnosticDirectory,$Pause)
         $ErrorActionPreference = 'Stop'
         . $SessionScript
         Invoke-NikkeCaptureSession -Collector $Collector -Names $Names -Resources:$Resources -Cancellation $Cancellation `
-            -DiagnosticDirectory $DiagnosticDirectory
+            -DiagnosticDirectory $DiagnosticDirectory -Pause $Pause
     }.ToString()).AddArgument($sessionScript).AddArgument($engineScript).AddArgument(
         $script:captureCancellation.Token
-    ).AddArgument($names).AddArgument($resources).AddArgument($script:diagnosticRun.Directory)
+    ).AddArgument($names).AddArgument($resources).AddArgument($script:diagnosticRun.Directory).AddArgument($script:capturePause)
     try {
+        $script:captureHotkey = [NikkeCollector.Desktop]::RegisterPauseHotkey($script:dialogHandle)
+        $noticePauseKey.Visibility = if ($script:captureHotkey) { 'Visible' } else { 'Collapsed' }
+        if (-not $script:captureHotkey) { Add-NikkeActivity 'F7 未能注册，可使用「暂停」按钮。' }
         if (-not [NikkeCollector.Desktop]::BringGameToFront()) {
             Add-NikkeActivity '请在 12 秒内把游戏切到前台。'
         }
@@ -561,15 +596,35 @@ function Start-NikkeCapture {
         $captureTimer.Start()
     }
     catch {
+        $script:captureCancellation.Cancel()
         $script:captureWorker.Dispose()
         $script:captureCancellation.Dispose()
         $script:capturePending = $null
+        Clear-NikkeCapturePause
         $ui.Progress.IsIndeterminate = $false
         $ui.StatusText.Text = $_.Exception.GetBaseException().Message
         Add-NikkeActivity $ui.StatusText.Text -Diagnostic
         $script:captureLogActive = $false
         Update-NikkeControls
     }
+}
+
+function Clear-NikkeCapturePause {
+    if ($script:captureHotkey) {
+        [NikkeCollector.Desktop]::UnregisterPauseHotkey($script:dialogHandle)
+        $script:captureHotkey = $false
+    }
+    $script:capturePause = $null
+}
+
+function Switch-NikkeCapturePause {
+    if (-not $ui.PauseButton.IsEnabled) { return }
+    if ($script:capturePause.State -in 'Paused','RestoreRequired' -and
+        [NikkeCollector.Desktop]::ForegroundGame() -eq [IntPtr]::Zero) {
+        [void][NikkeCollector.Desktop]::BringGameToFront()
+    }
+    $script:capturePause.Toggle()
+    Update-NikkeControls
 }
 
 function Stop-NikkeCapture {
@@ -595,8 +650,7 @@ $captureTimer.Add_Tick({
         }
         if ($update.Phase) {
             $readingResources = $update.Phase -eq 'Resources'
-            $ui.Progress.IsIndeterminate = $readingResources
-            $noticeTitle.Text = $update.Message
+            $script:noticePhase = $update.Message
             $noticeProgress.Visibility = if ($readingResources) { 'Collapsed' } else { 'Visible' }
             $noticeProgress.Text = "$script:rolesProcessed / $script:rolesRequested"
         }
@@ -607,9 +661,26 @@ $captureTimer.Add_Tick({
             $noticeProgress.Text = "$script:rolesProcessed / $script:rolesRequested"
         }
         $message = if ($update -is [string]) { $update } else { $update.Message }
-        if ($message) { $ui.StatusText.Text = $message; Add-NikkeActivity $message }
+        if ($message) { $script:captureMessage = $message; Add-NikkeActivity $message }
     }
     if (-not $completed) {
+        $pauseState = $script:capturePause.State
+        $pauseMessage = switch ([string]$pauseState) {
+            'PauseRequested' { '正在暂停采集' }
+            'Paused' { '采集已暂停' }
+            'Resuming' { '正在确认游戏画面' }
+            'RestoreRequired' { '采集已暂停，请恢复原游戏画面后继续' }
+        }
+        if ($pauseState -ne $script:shownPauseState) {
+            $script:shownPauseState = $pauseState
+            Update-NikkeControls
+            if ($pauseState -in 'Paused','RestoreRequired') { Add-NikkeActivity $pauseMessage }
+        }
+        $ui.Progress.IsIndeterminate = $noticeProgress.Visibility -eq 'Collapsed' -and $pauseState -eq 'Running'
+        if ($script:captureCancellation.IsCancellationRequested) { $pauseMessage = '正在停止采集' }
+        $ui.StatusText.Text = if ($pauseMessage) { $pauseMessage } else { $script:captureMessage }
+        $noticeTitle.Text = if ($pauseMessage) { $pauseMessage } else { $script:noticePhase }
+        $noticePauseText.Text = if ($pauseState -in 'Paused','RestoreRequired') { 'F7 继续' } else { 'F7 暂停' }
         Update-NikkeCaptureNotice
         return
     }
@@ -658,6 +729,7 @@ $captureTimer.Add_Tick({
         $script:captureWorker.Dispose()
         $script:captureCancellation.Dispose()
         $script:capturePending = $null
+        Clear-NikkeCapturePause
         $ui.Progress.IsIndeterminate = $false
         Update-NikkeControls
         if ($script:closeRequested -and -not $script:updatePending) { $dialog.Close() }
@@ -668,6 +740,7 @@ $captureTimer.Add_Tick({
     }
 })
 $ui.StartButton.Add_Click({ Start-NikkeCapture })
+$ui.PauseButton.Add_Click({ Switch-NikkeCapturePause })
 $ui.StopButton.Add_Click({ Stop-NikkeCapture })
 
 function Start-NikkeReleaseTask {

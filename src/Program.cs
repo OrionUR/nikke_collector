@@ -8,8 +8,8 @@ using System.Windows.Forms;
 using Microsoft.PowerShell;
 
 [assembly: AssemblyTitle("NIKKE Collector")]
-[assembly: AssemblyVersion("0.3.4.0")]
-[assembly: AssemblyInformationalVersion("0.3.4")]
+[assembly: AssemblyVersion("0.3.5.0")]
+[assembly: AssemblyInformationalVersion("0.3.5")]
 
 namespace NikkeCollector
 {

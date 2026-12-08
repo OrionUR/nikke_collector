@@ -33,6 +33,7 @@ namespace NikkeCollector
     {
         public const int ReferenceWidth = 2560;
         public const int ReferenceHeight = 1440;
+        public const int PauseHotkeyId = 0x4E50;
         private const uint MouseLeftDown = 0x0002;
         private const uint MouseLeftUp = 0x0004;
         private const uint MouseWheel = 0x0800;
@@ -67,6 +68,16 @@ namespace NikkeCollector
         public static bool IsStopKeyDown()
         {
             return (GetAsyncKeyState(0x77) & 0x8000) != 0;
+        }
+
+        public static bool RegisterPauseHotkey(IntPtr window)
+        {
+            return RegisterHotKey(window, PauseHotkeyId, 0x4000, 0x76);
+        }
+
+        public static void UnregisterPauseHotkey(IntPtr window)
+        {
+            UnregisterHotKey(window, PauseHotkeyId);
         }
 
         public static void ConfigureCaptureNotice(IntPtr window)
@@ -311,6 +322,10 @@ namespace NikkeCollector
         private static extern bool SetForegroundWindow(IntPtr window);
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")]
+        private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+        [DllImport("user32.dll")]
+        private static extern bool UnregisterHotKey(IntPtr window, int id);
         [DllImport("user32.dll")]
         private static extern int GetSystemMetrics(int index);
         [DllImport("user32.dll")]

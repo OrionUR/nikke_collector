@@ -175,10 +175,14 @@
                                     <CheckBox x:Name="CollectResources" Content="采集资源" IsChecked="True" Margin="22,0,0,0" Style="{StaticResource CaptureModeOption}"/>
                                 </StackPanel>
                                 <Grid Margin="0,0,0,15">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="78"/></Grid.ColumnDefinitions>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/><ColumnDefinition Width="78"/><ColumnDefinition Width="78"/>
+                                    </Grid.ColumnDefinitions>
                                     <Button x:Name="StartButton" Content="开始采集" IsEnabled="False" MinHeight="36"
                                             Margin="0,0,8,0" Style="{StaticResource PrimaryButton}"/>
-                                    <Button x:Name="StopButton" Grid.Column="1" Content="停止" IsEnabled="False" MinHeight="36"
+                                    <Button x:Name="PauseButton" Grid.Column="1" Content="暂停" IsEnabled="False" MinHeight="36"
+                                            Margin="0,0,8,0" ClickMode="Press"/>
+                                    <Button x:Name="StopButton" Grid.Column="2" Content="停止" IsEnabled="False" MinHeight="36"
                                             Foreground="{StaticResource Accent}" BorderBrush="{StaticResource Accent}"/>
                                 </Grid>
                             </StackPanel>

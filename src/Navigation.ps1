@@ -11,6 +11,7 @@ $script:GearBadgeAreas = [ordered]@{
     '腿部' = @(2324,1126,32,28)
 }
 $script:GearIcons = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'equipment-icons.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+. (Join-Path $PSScriptRoot 'CaptureControls.ps1')
 
 function Read-NikkeGearPart {
     param([Drawing.Bitmap]$Image, [int]$CloseY)
@@ -199,7 +200,7 @@ function Wait-NikkePage {
         [switch]$NoDiagnostic
     )
     $limit = if ($Quick) { 2.4 } else { $TimeoutSeconds }
-    $timeout = [Diagnostics.Stopwatch]::StartNew()
+    $timeout = Start-NikkeCaptureClock
     $candidateSignature = $null
     $recordFailure = $script:NikkeCaptureDiagnostics -and -not $NoDiagnostic -and (-not $Quick -or $Expected -ne 'Search')
     $lastFrame = $null
@@ -222,6 +223,11 @@ function Wait-NikkePage {
                         if (-not $Stable -or ($candidateSignature -and
                             [NikkeCollector.Raster]::SameRoleShape($candidateSignature, $observation.Signature))) {
                             $observation | Add-Member -NotePropertyName Frame -NotePropertyValue $frame
+                            $resumed = Wait-NikkePausedFrame $observation $Cancellation
+                            if ($resumed) {
+                                $frame.Dispose()
+                                $frame = $observation.Frame = $resumed
+                            }
                             if ($script:NikkeCaptureDiagnostics -and -not $NoDiagnostic -and -not $Quick -and $Expected -ne 'Search') {
                                 $label = if ($Part) { "$Expected-$Part" } else { $Expected }
                                 Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $frame $label
@@ -308,7 +314,10 @@ function Move-NikkePage {
                 throw '游戏窗口位置或尺寸在点击前发生了变化。'
             }
             $clickY = if ($current.Page -in @('Gear','InventoryDetail')) { $current.CloseY } else { $Point[1] }
-            [NikkeCollector.Desktop]::Click($current.Frame, $Point[0], $clickY)
+            Invoke-NikkeInput $current $Cancellation {
+                param($frame)
+                [NikkeCollector.Desktop]::Click($frame, $Point[0], $clickY)
+            }
         }
         finally { $current.Frame.Dispose() }
         Start-Sleep -Milliseconds 230

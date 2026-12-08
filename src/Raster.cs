@@ -173,16 +173,53 @@ namespace NikkeCollector
 
         public static int CountFavoriteStars(Bitmap source)
         {
-            int stars = 0;
-            for (int x = 977; x <= 1045; x += 34)
+            Rectangle area = new Rectangle(895, 875, 260, 85);
+            byte[] pixels = ReadPixels(source, area);
+            int left = area.Width, right = -1, top = area.Height, bottom = -1, orange = 0;
+            for (int y = 0; y < area.Height; y++)
             {
-                Color center = source.GetPixel(x, 914);
-                Color outline = source.GetPixel(x + 11, 903);
-                if (center.R >= 225 && center.G >= 225 && center.B >= 225 &&
-                    outline.R >= 185 && outline.G < 180 && outline.R - outline.B >= 95)
-                    stars++;
+                for (int x = 0; x < area.Width; x++)
+                {
+                    int pixel = 4 * (y * area.Width + x);
+                    int blue = pixels[pixel], green = pixels[pixel + 1], red = pixels[pixel + 2];
+                    if (red < 185 || green < 80 || red - green < 35 || red - blue < 95)
+                        continue;
+                    left = Math.Min(left, x);
+                    right = Math.Max(right, x);
+                    top = Math.Min(top, y);
+                    bottom = Math.Max(bottom, y);
+                    orange++;
+                }
             }
-            return stars;
+            int width = right - left + 1, height = bottom - top + 1;
+            if (orange < 350 || width < 40 || height < 19 || height > 54 || orange * 2 < width * height)
+                return 0;
+
+            // The badge can slide while the page opens. Count white shapes inside the orange bounds.
+            int stars = 0, run = 0;
+            for (int x = left + 8; x <= right - 7; x++)
+            {
+                int white = 0;
+                for (int y = top + 5; y <= bottom - 5; y++)
+                {
+                    int pixel = 4 * (y * area.Width + x);
+                    if (pixels[pixel] >= 212 && pixels[pixel + 1] >= 220 && pixels[pixel + 2] >= 230)
+                        white++;
+                }
+                if (white >= 5)
+                {
+                    run++;
+                }
+                else
+                {
+                    if (run >= 8)
+                        stars++;
+                    run = 0;
+                }
+            }
+            if (run >= 8)
+                stars++;
+            return stars <= 3 ? stars : 0;
         }
 
         public static bool HasEmptyCollection(Bitmap source)
@@ -224,6 +261,53 @@ namespace NikkeCollector
                     purple++;
             }
             return purple;
+        }
+
+        public static string CollectionBadgeQuality(Bitmap source)
+        {
+            int cyan = 0, purple = 0;
+            byte[] pixels = ReadPixels(source, new Rectangle(960, 960, 205, 37));
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                int blue = pixels[i], green = pixels[i + 1], red = pixels[i + 2];
+                if (blue >= 145 && green - red >= 55 && blue - green >= 20)
+                    cyan++;
+                if (blue > 105 && blue - green > 65 && red - green > 35)
+                    purple++;
+            }
+            if (cyan >= 1800 && cyan > 2 * purple)
+                return "R";
+            if (purple >= 1800 && purple > 2 * cyan)
+                return "SR";
+            return null;
+        }
+
+        public static bool SameVisibleContent(Bitmap before, Bitmap after, Rectangle area)
+        {
+            byte[] first = ReadPixels(before, area), second = ReadPixels(after, area);
+            const int tile = 48, step = 3;
+            for (int top = 0; top < area.Height; top += tile)
+            {
+                for (int left = 0; left < area.Width; left += tile)
+                {
+                    int changed = 0, samples = 0;
+                    for (int y = top; y < Math.Min(top + tile, area.Height); y += step)
+                    {
+                        for (int x = left; x < Math.Min(left + tile, area.Width); x += step)
+                        {
+                            int pixel = 4 * (y * area.Width + x);
+                            if (Math.Abs(first[pixel] - second[pixel]) > 40 ||
+                                Math.Abs(first[pixel + 1] - second[pixel + 1]) > 40 ||
+                                Math.Abs(first[pixel + 2] - second[pixel + 2]) > 40)
+                                changed++;
+                            samples++;
+                        }
+                    }
+                    if (changed > Math.Max(3, samples / 8))
+                        return false;
+                }
+            }
+            return true;
         }
 
         public static bool HasCloseMark(Bitmap source, int centerX, int centerY)

@@ -238,7 +238,7 @@ function Read-NikkeRoleName {
     foreach ($tab in $tabs) {
         foreach ($candidate in @(Read-NikkeNameFragment $tab.Frame.Image -Context)) { $samples.Add($candidate) }
     }
-    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $watch = Start-NikkeCaptureClock
     $active = $tabs[-1]
     $signature = $active.Signature
     $window = $active.Frame.Window
@@ -254,7 +254,8 @@ function Read-NikkeRoleName {
         if ($window -eq [IntPtr]::Zero) { break }
         Assert-NikkeRunning $Cancellation
         Start-Sleep -Milliseconds 180
-        $frame = [NikkeCollector.Desktop]::Capture($window)
+        $frame = Wait-NikkePausedFrame $active $Cancellation
+        if (-not $frame) { $frame = [NikkeCollector.Desktop]::Capture($window) }
         try {
             $shape = Get-NikkeRoleSignature $frame.Image $active.OffsetY
             if (-not [NikkeCollector.Raster]::SameRoleShape($signature, $shape)) {
@@ -453,6 +454,8 @@ function Read-NikkeCollection {
         }
         throw '无法确认珍藏品名称。'
     }
+    $quality = [NikkeCollector.Raster]::CollectionBadgeQuality($Image)
+    if (-not $quality) { throw '无法确认收藏品阶段徽标的颜色。' }
     $name = $null
     foreach ($area in @(,@(966,1008,422,46) + ,@(964,1001,431,59) + ,@(964,1012,373,40))) {
         foreach ($style in @(,@(2,'Original') + ,@(3,'Original') + ,@(3,'Dark'))) {
@@ -466,25 +469,22 @@ function Read-NikkeCollection {
         }
         if ($name) { break }
     }
-    $level = $null
-    foreach ($area in @(,@(1074,967,96,32) + ,@(1071,960,92,44) + ,@(1073,967,77,34))) {
-        foreach ($ink in 'Light','Original') {
-            $stage = Read-NikkeText $Image $area 3 $ink
-            if ($stage -match '^(?<level>1[0-5]|[0-9])阶段$') {
-                $level = [int]$Matches.level
-                break
+    if (-not $name) { throw "无法确认收藏品名称（$read）。" }
+    $reads = [Collections.Generic.List[string]]::new()
+    foreach ($area in @(,@(1074,967,96,32) + ,@(1072,965,112,36))) {
+        $numbers = @(foreach ($mode in @(@(3,'Light'),@(4,'Light'),@(2,'Light'),@(3,'Original'),@(4,'Original'))) {
+            $stage = Read-NikkeText $Image $area $mode[0] $mode[1]
+            if ($stage) { $reads.Add($stage) }
+            if ($stage -match '^[,.:·]*(?<level>1[0-5]|[0-9])(?!\d)') {
+                [int]$Matches.level
             }
+        })
+        if ($numbers.Count -ge 2 -and @($numbers | Select-Object -Unique).Count -eq 1) {
+            return [ordered]@{ name = $name; stage = $numbers[0]; type = $quality }
         }
-        if ($null -ne $level) { break }
     }
-    if ($null -eq $level -or -not $name) {
-        throw "无法确认收藏品名称或阶段（$read / $stage）。"
-    }
-    $badge = [Drawing.Rectangle]::new(960,960,205,37)
-    $quality = if ($name.EndsWith('（限量版）') -or [NikkeCollector.Raster]::CountPurple($Image,$badge) -gt 350) {
-        'SR'
-    } else { 'R' }
-    return [ordered]@{ name = $name; stage = $level; type = $quality }
+    $log = ($reads | Select-Object -Unique) -join ' / '
+    throw "无法确认收藏品阶段数字（$log）。"
 }
 
 function Read-NikkeRecord {

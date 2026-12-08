@@ -4,7 +4,8 @@
         [string[]]$Names,
         [switch]$Resources,
         [string]$DiagnosticDirectory,
-        [Threading.CancellationToken]$Cancellation = [Threading.CancellationToken]::None
+        [Threading.CancellationToken]$Cancellation = [Threading.CancellationToken]::None,
+        $Pause
     )
     if (-not $Names.Count -and -not $Resources) { throw '请选择要采集的内容。' }
 
@@ -23,6 +24,7 @@
 
         try {
             $captureOptions = @{ Cancellation = $Cancellation }
+            if ($Pause) { $captureOptions.Pause = $Pause }
             if ($DiagnosticDirectory) {
                 $captureOptions.DiagnosticDirectory = Join-Path $DiagnosticDirectory $phase.ToLowerInvariant()
             }
