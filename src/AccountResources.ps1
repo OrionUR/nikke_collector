@@ -169,14 +169,14 @@ function Read-NikkeOutpostRates {
     param([Drawing.Bitmap]$Image)
     $rates = [ordered]@{}
     foreach ($entry in @(
-        @{ Key = 'credit'; Ink = 'Gold'; Area = @(1377,646,46,29) },
-        @{ Key = 'battleData'; Ink = 'Blue'; Area = @(1514,646,50,29) },
-        @{ Key = 'coreDust'; Ink = 'Red'; Area = @(1514,709,53,29) }
+        @{ Key = 'credit'; Ink = 'Gold'; Area = @(1377,646,46,29); AdditionalStrengths = @(134,136) },
+        @{ Key = 'battleData'; Ink = 'Blue'; Area = @(1514,646,50,29); AdditionalStrengths = @(90,117,118) },
+        @{ Key = 'coreDust'; Ink = 'Red'; Area = @(1514,709,53,29); AdditionalStrengths = @(100) }
     )) {
         $area = [Drawing.Rectangle]::new($entry.Area[0], $entry.Area[1], $entry.Area[2], $entry.Area[3])
-        $strengths = if ($entry.Key -ceq 'battleData') { 80,86,92,90 } else { 80,86,92 }
         $reads = [Collections.Generic.List[string]]::new()
-        foreach ($strength in $strengths) {
+        # Try stronger masks only when the established samples have not agreed.
+        foreach ($strength in @(80,86,92) + $entry.AdditionalStrengths) {
             $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image, $area, $entry.Ink, $strength) |
                 Where-Object { $_.Bounds.Height -ge 11 })
             if (-not $digits.Count) { continue }

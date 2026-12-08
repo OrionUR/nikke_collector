@@ -7,12 +7,14 @@
     }
     $dictionary = Get-Content -LiteralPath (Join-Path $directory "dictionary-v$($manifest.latestDictionaryVersion).json") -Raw -Encoding UTF8 |
         ConvertFrom-Json
-    $numbers = @{}
-    foreach ($entry in $dictionary.characters.PSObject.Properties) { $numbers[[string]$entry.Value] = [int]$entry.Name }
     $roles = @{}
-    foreach ($character in $Catalog.characters) {
-        if ($numbers.ContainsKey([string]$character.id)) {
-            $roles[(Get-NikkeNameKey $character.official_name)] = $numbers[[string]$character.id]
+    if ($Catalog) {
+        $numbers = @{}
+        foreach ($entry in $dictionary.characters.PSObject.Properties) { $numbers[[string]$entry.Value] = [int]$entry.Name }
+        foreach ($character in $Catalog.characters) {
+            if ($numbers.ContainsKey([string]$character.id)) {
+                $roles[(Get-NikkeNameKey $character.official_name)] = $numbers[[string]$character.id]
+            }
         }
     }
     $affixes = @{}

@@ -3,6 +3,8 @@ $script:AffixNames = @(
     '最大装弹数增加', '蓄力速度增加', '优越代码伤害增加', '蓄力伤害增加',
     '攻击力增加', '命中率增加', '防御力增加', '暴击伤害增加', '暴击率增加'
 )
+. (Join-Path $PSScriptRoot 'DataCode.ps1')
+$script:NikkeAffixTiers = (Read-NikkeDataDictionary).Affixes
 $script:SkillAreas = @(
     @(2230,1086,30,17),
     @(2230,1191,30,17),
@@ -373,21 +375,42 @@ function ConvertFrom-NikkePercentageGlyphs {
     return $read
 }
 
+function Get-NikkeAffixTierCandidates {
+    param([string]$Label, [string[]]$Candidates)
+    $name = Get-NikkeAffixLabel $Label
+    $Candidates | Select-Object -Unique | Where-Object { $script:NikkeAffixTiers.ContainsKey("$name|$_") }
+}
+
 function Read-NikkePercentage {
-    param([System.Drawing.Bitmap]$Image, [int]$Center)
+    param([System.Drawing.Bitmap]$Image, [int]$Center, [string]$Label)
     $area = [Drawing.Rectangle]::new(1282, ($Center - 13), 186, 27)
     $glyphs = [NikkeCollector.Glyphs]::Segment($Image, $area, 'GearValue')
-    try { return ConvertFrom-NikkePercentageGlyphs $glyphs }
-    catch {
-        $originalFailure = $_
-        # Extract blue text separately when the normal mask loses its decimal point.
-        $reads = @(foreach ($strength in 55,75) {
+    $originalFailure = $null
+    $candidates = @(
+        try { ConvertFrom-NikkePercentageGlyphs $glyphs }
+        catch { $originalFailure = $_ }
+        foreach ($strength in 55,64,75,85) {
             $blueGlyphs = [NikkeCollector.ResourceVision]::RateDigits($Image, $area, 'Blue', $strength)
             try { ConvertFrom-NikkePercentageGlyphs $blueGlyphs } catch {}
+        }
+    )
+    $valid = @(Get-NikkeAffixTierCandidates $Label $candidates)
+    if (-not $valid.Count) {
+        $ocrArea = @($area.X, $area.Y, $area.Width, $area.Height)
+        $candidates += @(foreach ($scale in 4,5) {
+            $read = Read-NikkeText $Image $ocrArea $scale
+            if ($read -cmatch '^[0-9]{1,3}\.[0-9]{2}%$') { $read }
         })
-        if ($reads.Count -eq 2 -and $reads[0] -ceq $reads[1]) { return $reads[0] }
-        throw $originalFailure
+        $valid = @(Get-NikkeAffixTierCandidates $Label $candidates)
     }
+
+    if ($valid.Count -eq 1) { return $valid[0] }
+    if ($valid.Count -gt 1) { throw "词条「$Label」有多个百分比符合档位（$($valid -join ' / ')）。" }
+    if ($candidates.Count) {
+        $observed = @($candidates | Select-Object -Unique) -join ' / '
+        throw "词条「$Label」的百分比候选与档位不符（$observed）。"
+    }
+    throw $originalFailure
 }
 
 function Test-NikkeEmptyAffix {
@@ -413,7 +436,7 @@ function Read-NikkeAffix {
         $labelText = Read-NikkeText $Image $area 4
         if ($labelText.Contains('未获得效果')) { return }
         foreach ($label in $script:AffixNames) {
-            if ($labelText.Contains($label)) { return ,@($label, (Read-NikkePercentage $Image $Center)) }
+            if ($labelText.Contains($label)) { return ,@($label, (Read-NikkePercentage $Image $Center $label)) }
         }
     }
     foreach ($adjustment in 0,-4,3) {
@@ -423,7 +446,7 @@ function Read-NikkeAffix {
             if ($text.Contains('未获得效果')) { return }
             foreach ($label in $script:AffixNames) {
                 if ($text.Contains($label)) {
-                    return ,@($label, (Read-NikkePercentage $Image $Center))
+                    return ,@($label, (Read-NikkePercentage $Image $Center $label))
                 }
             }
         }
@@ -444,7 +467,7 @@ function Read-NikkeAffix {
         }
     })
     $labels = @($candidates | Select-Object -Unique)
-    if ($labels.Count -eq 1) { return ,@($labels[0], (Read-NikkePercentage $Image $Center)) }
+    if ($labels.Count -eq 1) { return ,@($labels[0], (Read-NikkePercentage $Image $Center $labels[0])) }
     if ($labels.Count -gt 1) { throw "词条名称读数冲突（$($labels -join ' / ')）。" }
     throw "无法确认词条名称或空槽（OCR 为 $text）。"
 }

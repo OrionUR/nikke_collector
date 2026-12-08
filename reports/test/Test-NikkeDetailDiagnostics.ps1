@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory,ParameterSetName='Detail')][string]$DetailArchive,
     [Parameter(Mandatory,ParameterSetName='Detail')][string]$CoreSkillArchive,
-    [Parameter(Mandatory,ParameterSetName='Fields')][string]$FieldArchive
+    [Parameter(Mandatory,ParameterSetName='Fields')][string]$FieldArchive,
+    [Parameter(Mandatory,ParameterSetName='Readings')][string]$ReadingsArchive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,6 +43,51 @@ function Use-NikkeDetailEvidence {
         finally { $image.Dispose() }
     }
     finally { $buffer.Dispose(); $stream.Dispose() }
+}
+
+if ($PSCmdlet.ParameterSetName -ceq 'Readings') {
+    . (Join-Path $project 'src\AccountResources.ps1')
+    $unique = @(Get-NikkeAffixTierCandidates '蓄力速度增加' @('5.57%', '5.51%', '5.51%'))
+    if ($unique.Count -ne 1 -or $unique[0] -cne '5.51%') { throw '档位筛选应唯一确认蓄力速度 5.51%。' }
+    if (@(Get-NikkeAffixTierCandidates '暴击率增加' @('5.51%')).Count) {
+        throw '档位筛选必须匹配词条类型。'
+    }
+    if (@(Get-NikkeAffixTierCandidates '蓄力速度增加' @('5.51%', '5.80%')).Count -ne 2) {
+        throw '两个符合档位的候选应留待补读。'
+    }
+
+    $readings = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $ReadingsArchive).Path)
+    try {
+        foreach ($id in '00001','00005','00007','00009') {
+            Use-NikkeDetailEvidence $readings "$id-Read-腿部装备等级-Crop-*.png" {
+                param($image)
+                $detail = [pscustomobject]@{ OffsetY = 0; Frame = [pscustomobject]@{ Image = $image } }
+                $role = [pscustomobject]@{ Detail = $detail }
+                if ((Read-NikkeGearLevel $role '腿部') -cne '00') { throw "装备样张 $id 应读为 00。" }
+            } -Origin @(2310,1195)
+        }
+        Use-NikkeDetailEvidence $readings '00003-Read-技能等级-Crop-*.png' {
+            param($image)
+            if ((@(Read-NikkeSkills $image 0) -join '/') -cne '10/7/9') { throw '米哈拉技能应读为 10 / 7 / 9。' }
+        } -Origin @(2205,1056)
+        Use-NikkeDetailEvidence $readings '00011-Read-腿部-第-1-条词条-Crop-*.png' {
+            param($image)
+            $observation = [pscustomobject]@{ Frame = [pscustomobject]@{ Image = $image } }
+            if (((Read-NikkeGearRow $observation 988) -join '/') -cne '蓄力速度增加/5.51%') {
+                throw '爱丽丝词条应读为蓄力速度增加 5.51%。'
+            }
+        } -Origin @(1067,962)
+        Use-NikkeDetailEvidence $readings '00001-Read-Outpost-Crop-*.png' {
+            param($image)
+            $rates = Read-NikkeOutpostRates $image
+            if ($rates.credit -ne 1055 -or $rates.battleData -ne 10673 -or $rates.coreDust -ne 105) {
+                throw '前哨基地产出应读为信用点 1055、战斗数据辑 10673、芯尘 105。'
+            }
+        } -Origin @(1315,615)
+    }
+    finally { $readings.Dispose() }
+    '两个候选的词条档位筛选和 7 张 1920×1080 反馈原图通过回归。'
+    return
 }
 
 if ($PSCmdlet.ParameterSetName -ceq 'Fields') {
