@@ -98,7 +98,7 @@ function New-NikkeCatalogBundle {
         $person | Select-Object -Property $fields
     })
     return [ordered]@{
-        source = 'OrionUR/nikke_collector/catalog-data'; revision = $Revision
+        source = 'orionids/nikke_collector/catalog-data'; revision = $Revision
         includes_avatars = $true; includes_created_at = $true; characters = $records
     }
 }

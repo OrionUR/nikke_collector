@@ -1,31 +1,50 @@
-﻿$script:NikkeReleaseRepository = 'OrionUR/nikke_collector'
-$script:NikkeReleaseBase = "https://api.github.com/repos/$script:NikkeReleaseRepository"
-$script:NikkeReleaseDownloads = "https://github.com/$script:NikkeReleaseRepository/releases/download"
+﻿$script:NikkeReleaseRepository = 'orionids/nikke_collector'
+$script:NikkeReleaseBase = "https://gitee.com/api/v5/repos/$script:NikkeReleaseRepository"
+$script:NikkeReleaseDownloads = "https://gitee.com/$script:NikkeReleaseRepository/releases/download"
 $script:NikkeReleasePrefix = 'collector-v'
 $script:NikkeInstallEntries = @('NikkeCollector.exe', 'NikkeCollector.ps1', 'Collect-Nikke.ps1', 'CHANGELOG.md', 'src')
-$script:NikkeReleaseHeaders = @{
-    Accept = 'application/vnd.github+json'
-    'X-GitHub-Api-Version' = '2022-11-28'
+
+function Read-NikkeReleaseApi {
+    param([string]$Path,[string]$Description,[Threading.CancellationToken]$Cancellation)
+    $Cancellation.ThrowIfCancellationRequested()
+    $uri = "$script:NikkeReleaseBase/$Path"
+    try {
+        Invoke-RestMethod -UseBasicParsing -Headers @{ Accept = 'application/json' } -TimeoutSec 15 -Uri $uri -ErrorAction Stop
+    }
+    catch { throw "读取 Gitee $($Description)失败（$uri）。$($_.Exception.GetBaseException().Message)" }
+}
+
+function ConvertTo-NikkeCollectorRelease {
+    param($Release)
+    if ($Release.tag_name -cnotmatch '^collector-v(?<version>\d+\.\d+\.\d+)$') { return }
+    $version = [version]$Matches.version
+    $name = "NikkeCollector-v$version-win-x64.zip"
+    $archiveUrl = "$script:NikkeReleaseDownloads/$($Release.tag_name)/$name"
+    $checksumUrl = "$archiveUrl.sha256"
+    $archive = @($Release.assets | Where-Object { $_.name -ceq $name -and $_.browser_download_url -ceq $archiveUrl })
+    $checksum = @($Release.assets | Where-Object { $_.name -ceq "$name.sha256" -and $_.browser_download_url -ceq $checksumUrl })
+    if ($archive.Count -eq 1 -and $checksum.Count -eq 1) {
+        return [pscustomobject]@{
+            Version = $version
+            ArchiveName = $name
+            ArchiveUrl = $archiveUrl
+            ArchiveSize = [long]$archive[0].size
+            ChecksumUrl = $checksumUrl
+        }
+    }
 }
 
 function Find-NikkeCollectorRelease {
     param([version]$CurrentVersion, [Threading.CancellationToken]$Cancellation)
     $best = $null
     for ($page = 1; ; $page++) {
-        $Cancellation.ThrowIfCancellationRequested()
-        $releases = Invoke-RestMethod -UseBasicParsing -Headers $script:NikkeReleaseHeaders -TimeoutSec 15 -Uri (
-            "$script:NikkeReleaseBase/releases?per_page=100&page=$page"
-        )
+        $releases = Read-NikkeReleaseApi "releases?per_page=100&page=$page" '发布列表' $Cancellation
         foreach ($release in $releases) {
-            if ($release.draft -or $release.prerelease -or
-                $release.tag_name -cnotmatch '^collector-v(?<version>\d+\.\d+\.\d+)$') { continue }
-            $version = [version]$Matches.version
-            if ($version -le $CurrentVersion -or ($best -and $version -le $best.Version)) { continue }
-            $name = "NikkeCollector-v$version-win-x64.zip"
-            $archive = @($release.assets | Where-Object { $_.name -ceq $name -and $_.state -ceq 'uploaded' })
-            $checksum = @($release.assets | Where-Object { $_.name -ceq "$name.sha256" -and $_.state -ceq 'uploaded' })
-            if ($archive.Count -eq 1 -and $checksum.Count -eq 1) {
-                $best = [pscustomobject]@{ Version = $version; ArchiveName = $name; ArchiveSize = [long]$archive[0].size }
+            if ($release.prerelease) { continue }
+            $candidate = ConvertTo-NikkeCollectorRelease $release
+            if ($candidate -and $candidate.Version -gt $CurrentVersion -and
+                (-not $best -or $candidate.Version -gt $best.Version)) {
+                $best = $candidate
             }
         }
         if (@($releases).Count -lt 100) { break }
@@ -54,11 +73,8 @@ function Get-NikkeUpdateChanges {
 
 function Read-NikkeReleaseChanges {
     param([version]$Current, $Release, [Threading.CancellationToken]$Cancellation)
-    $Cancellation.ThrowIfCancellationRequested()
     $tag = "$script:NikkeReleasePrefix$($Release.Version)"
-    $file = Invoke-RestMethod -UseBasicParsing -Headers $script:NikkeReleaseHeaders -TimeoutSec 15 -Uri (
-        "$script:NikkeReleaseBase/contents/CHANGELOG.md?ref=$tag"
-    )
+    $file = Read-NikkeReleaseApi "contents/CHANGELOG.md?ref=$tag" '更新记录' $Cancellation
     if ($file.encoding -cne 'base64' -or -not $file.content) { throw '无法读取发布版本的更新记录。' }
     $changelog = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($file.content))
     Get-NikkeUpdateChanges $changelog $Current $Release.Version
@@ -126,20 +142,27 @@ function Receive-NikkeReleaseArchive {
 function Save-NikkeCollectorRelease {
     param($Release, [string]$Directory, [Threading.CancellationToken]$Cancellation, [scriptblock]$OnProgress)
     [void][IO.Directory]::CreateDirectory($Directory)
-    $tag = "$script:NikkeReleasePrefix$($Release.Version)"
-    $url = "$script:NikkeReleaseDownloads/$tag/$($Release.ArchiveName)"
     $archive = Join-Path $Directory $Release.ArchiveName
     $partial = "$archive.part"
     $digest = "$archive.sha256"
     try {
         $Cancellation.ThrowIfCancellationRequested()
-        Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -OutFile $digest -Uri "$url.sha256"
+        try {
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -OutFile $digest -Uri $Release.ChecksumUrl -ErrorAction Stop
+        }
+        catch { throw "下载 Gitee 校验文件失败（$($Release.ChecksumUrl)）。$($_.Exception.GetBaseException().Message)" }
         $line = [IO.File]::ReadAllText($digest).Trim()
         if ($line -notmatch '^(?<hash>[a-f0-9]{64})\s+\*?(?<file>[^\r\n]+)$' -or
             $Matches.file -cne $Release.ArchiveName) { throw '更新包的 SHA-256 文件格式无效。' }
         $expected = $Matches.hash
         $Cancellation.ThrowIfCancellationRequested()
-        Receive-NikkeReleaseArchive $url $partial $Release.ArchiveSize $Cancellation $OnProgress
+        try {
+            Receive-NikkeReleaseArchive $Release.ArchiveUrl $partial $Release.ArchiveSize $Cancellation $OnProgress
+        }
+        catch {
+            $Cancellation.ThrowIfCancellationRequested()
+            throw "下载 Gitee 更新包失败（$($Release.ArchiveUrl)）。$($_.Exception.GetBaseException().Message)"
+        }
         $Cancellation.ThrowIfCancellationRequested()
         if ($OnProgress) { [void](& $OnProgress '下载完成，正在校验 SHA-256') }
         if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ine $expected) {
