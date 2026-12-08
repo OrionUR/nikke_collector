@@ -243,7 +243,10 @@ function Test-NikkeInventoryRowsOverlap {
 }
 
 function Read-NikkeResourcePageData {
-    param($Page, [Threading.CancellationToken]$Cancellation, [scriptblock]$Read)
+    param(
+        $Page, [Threading.CancellationToken]$Cancellation, [scriptblock]$Read,
+        [Drawing.Rectangle]$Region = [Drawing.Rectangle]::Empty
+    )
     try { return & $Read $Page }
     catch {
         $first = $_.Exception.GetBaseException()
@@ -263,7 +266,9 @@ function Read-NikkeResourcePageData {
             $cause = $_.Exception.GetBaseException()
             if ($script:NikkeCaptureDiagnostics -and -not $Cancellation.IsCancellationRequested -and $cause -isnot [OperationCanceledException]) {
                 $detail = if ($retry -and $first.Message -ne $cause.Message) { "首次读取。$($first.Message)" }
-                Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$($Page.Page)" -Failure -Detail $detail
+                $failedRegion = if ($retry -and [object]::ReferenceEquals($evidence,$retry.Frame)) { $Region }
+                    else { [Drawing.Rectangle]::Empty }
+                Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$($Page.Page)" -Failure -Detail $detail -Region $failedRegion
             }
             throw
         }
@@ -340,7 +345,7 @@ function Read-NikkeInventoryTab {
                             throw "$name 的两个相同规格库存读数不一致。"
                         }
                         [pscustomobject]@{ kind = $kind; name = $name; hours = $hours; quantity = $record.Quantity }
-                    }
+                    } -Region ([Drawing.Rectangle]::new(1005,($detail.CloseY + 63),555,271))
                     if ($item) { $items["$($item.kind)/$($item.hours)"] = $item }
                     $next = Close-NikkeInventoryCard $detail $tab $Cancellation
                     $current.Frame.Dispose()
@@ -381,7 +386,7 @@ function Invoke-NikkeAccountCapture {
         $outpost = Read-NikkeResourcePageData $page $Cancellation {
             param($observed)
             Read-NikkeOutpostRates $observed.Frame.Image
-        }
+        } -Region ([Drawing.Rectangle]::new(1315,615,285,150))
         $page = Move-NikkeAccountPage $page @(1602,176) 'ResourceLobby' $Cancellation
 
         & $OnProgress '正在读取物品栏的消耗和材料'
@@ -401,7 +406,7 @@ function Invoke-NikkeAccountCapture {
         $level = Read-NikkeResourcePageData $page $Cancellation {
             param($observed)
             Read-NikkeSynchronizerLevel $observed.Frame.Image
-        }
+        } -Region ([Drawing.Rectangle]::new(2145,302,174,84))
         $page = Move-NikkeAccountPage $page @(220,1355) 'ResourceLobby' $Cancellation
         Assert-NikkeRunning $Cancellation
         return [pscustomobject]@{

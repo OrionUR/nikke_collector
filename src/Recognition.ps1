@@ -14,6 +14,7 @@ $script:GearLevelAreas = [ordered]@{
     '臂部' = @(2152,1195,27,27)
     '腿部' = @(2328,1211,27,27)
 }
+$script:NikkeNameDiagnosticRegion = [Drawing.Rectangle]::new(2303,288,199,90)
 
 $bundle = Join-Path $PSScriptRoot 'roster-bundle.json'
 $script:KnownNames = if ([IO.File]::Exists($bundle)) {
@@ -406,24 +407,29 @@ function Read-NikkeGearRow {
 function Read-NikkeGearLevel {
     param($Role, [string]$Part)
     $area = $script:GearLevelAreas[$Part]
+    $failures = @()
     $reads = foreach ($detail in $Role.Detail, $Role.ReturnDetail) {
         if (-not $detail) { continue }
         $rectangle = [Drawing.Rectangle]::new($area[0], ($area[1] + $detail.OffsetY), $area[2], $area[3])
         $glyphs = @([NikkeCollector.Glyphs]::Segment($detail.Frame.Image, $rectangle, 'White') |
             Where-Object { $_.Bounds.Height -ge 17 })
-        if ($glyphs.Count -ne 2) { continue }
+        if ($glyphs.Count -ne 2) {
+            $failures += "分割后得到 $($glyphs.Count) 个符合高度的字形。"
+            continue
+        }
         try {
             $level = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.gearLevel })
             if ($level -cmatch '^0[0-5]$') { $level }
+            else { $failures += "装备等级读数 $level 超出范围。" }
         }
         catch {
-            # The return frame can retain white strokes lost to anti-aliasing in the first frame.
+            $failures += $_.Exception.GetBaseException().Message
         }
     }
     $levels = @($reads | Select-Object -Unique)
     if ($levels.Count -eq 1) { return $levels[0] }
     if ($levels.Count -gt 1) { throw "两张装备详情的等级读数不一致（$($levels -join ' / ')）。" }
-    throw '无法确认装备卡左下角的两位等级。'
+    throw "无法确认装备卡左下角的两位等级。$(($failures | Select-Object -Unique) -join ' ')"
 }
 
 function Read-NikkeSkills {
@@ -476,9 +482,11 @@ function Read-NikkeRecord {
     $name = $Role.Name
     $stage = '姓名'
     $evidence = $Role.Detail.Frame
+    $region = $script:NikkeNameDiagnosticRegion
     try {
         if (-not $name) { $name = Read-NikkeRoleName $Role $Cancellation }
         $stage = '星级'
+        $region = [Drawing.Rectangle]::new(2295,222,206,91)
         $stars = Read-NikkeStarLevel $Role.Detail.Frame.Image
         $gear = [ordered]@{}
         $gearLevels = [ordered]@{}
@@ -486,7 +494,10 @@ function Read-NikkeRecord {
             $observation = $Role.Gear[$part]
             if ($null -ne $observation) {
                 $stage = "$($part)装备等级"
-                $evidence = if ($Role.ReturnDetail) { $Role.ReturnDetail.Frame } else { $Role.Detail.Frame }
+                $detail = if ($Role.ReturnDetail) { $Role.ReturnDetail } else { $Role.Detail }
+                $evidence = $detail.Frame
+                $area = $script:GearLevelAreas[$part]
+                $region = [Drawing.Rectangle]::new(($area[0] - 18),($area[1] + $detail.OffsetY - 16),88,76)
                 $gearLevels[$part] = Read-NikkeGearLevel $Role $part
             }
             if ($null -eq $observation -or -not $observation.RowsY.Count) {
@@ -497,6 +508,7 @@ function Read-NikkeRecord {
             foreach ($center in $observation.RowsY) {
                 $stage = "$part 第 $($rows.Count + 1) 条词条"
                 $evidence = if ($observation.AlternateFrame) { $observation.AlternateFrame } else { $observation.Frame }
+                $region = [Drawing.Rectangle]::new(1067,($center - 26),422,54)
                 $rows.Add((Read-NikkeGearRow $observation $center))
             }
             $gear[$part] = $rows.ToArray()
@@ -505,6 +517,7 @@ function Read-NikkeRecord {
         if ($Role.Collection) {
             $stage = '收藏品'
             $evidence = $Role.Collection.Frame
+            $region = [Drawing.Rectangle]::new(885,861,530,225)
             try { $collection = Read-NikkeCollection $Role.Collection.Frame.Image $Role.Collection.CollectionBadge }
             catch {
                 if (-not $Role.Collection.AlternateFrame) { throw }
@@ -514,6 +527,7 @@ function Read-NikkeRecord {
         }
         $stage = '技能等级'
         $evidence = $Role.Skills.Frame
+        $region = [Drawing.Rectangle]::new(2205,(1056 + $Role.Skills.OffsetY),255,174)
         $skills = @(Read-NikkeSkills $Role.Skills.Frame.Image $Role.Skills.OffsetY)
         return [ordered]@{
             name = $name
@@ -529,7 +543,7 @@ function Read-NikkeRecord {
         $cause = $_.Exception.GetBaseException()
         if ($Cancellation.IsCancellationRequested -or $cause -is [OperationCanceledException]) { throw }
         if ($script:NikkeCaptureDiagnostics -and $evidence) {
-            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$stage" -Failure
+            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$stage" -Failure -Region $region
         }
         $failure = [FormatException]::new("$($stage)读取失败。$($cause.Message)")
         if ($name) { $failure.Data['NikkeRoleName'] = $name }

@@ -58,7 +58,7 @@ $readRole = {
         return
     }
     if (-not $seen.Add($record.name)) {
-        Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $role.Detail.Frame 'DuplicateRole' -Failure
+        Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $role.Detail.Frame 'DuplicateRole' -Failure -Region $script:NikkeNameDiagnosticRegion
         & $skipRole $record.name 'read_error' "同一轮重复识别到 $($record.name)。"
         return
     }

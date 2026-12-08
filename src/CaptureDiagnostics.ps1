@@ -30,14 +30,17 @@ function Remove-NikkeDiagnosticRun {
 }
 
 function Write-NikkeDiagnosticFrame {
-    param($State,$Frame,[string]$Page,[switch]$Failure,[string]$Detail)
+    param(
+        $State,$Frame,[string]$Page,[switch]$Failure,[string]$Detail,
+        [Drawing.Rectangle]$Region = [Drawing.Rectangle]::Empty
+    )
     if (-not $State -or $State.WriteFailed) { return }
     $slot = if ($Failure) { 'FailureFrame' } else { 'ContextFrame' }
     try {
         $previous = $State[$slot]
         $State[$slot] = [pscustomobject]@{
             Image = $Frame.Image.Clone(); Source = $Frame; Page = $Page
-            Client = $Frame.Client; Captured = [DateTimeOffset]::Now; Detail = $Detail
+            Client = $Frame.Client; Captured = [DateTimeOffset]::Now; Detail = $Detail; Region = $Region
         }
         if ($previous) { $previous.Image.Dispose() }
     }
@@ -56,34 +59,56 @@ function Complete-NikkeDiagnosticScope {
     try {
         if (-not $Failure) { return }
         $detail = if ($failed) { $failed.Detail }
+        $location = ''
         $files = [Collections.Generic.List[string]]::new()
         $saveError = ''
         try {
             $original = if ($failed) { $failed } else { $context }
-            if ($original) { [void][IO.Directory]::CreateDirectory($State.Directory) }
-            foreach ($frame in $original,$context) {
-                if (-not $frame -or ($files.Count -and [object]::ReferenceEquals($frame.Source,$original.Source))) { continue }
-                $lossless = [object]::ReferenceEquals($frame,$original)
+            $crop = $false
+            if ($original) {
+                [void][IO.Directory]::CreateDirectory($State.Directory)
+                $region = $original.Region
+                $bounds = [Drawing.Rectangle]::new(0,0,$original.Image.Width,$original.Image.Height)
+                $crop = $failed -and $region.Width -gt 0 -and $region.Height -gt 0 -and $bounds.Contains($region)
+            }
+            $previewFrame = if ($crop) { $original }
+                elseif ($context -and -not [object]::ReferenceEquals($context.Source,$original.Source)) { $context }
+            foreach ($lossless in $true,$false) {
+                $frame = if ($lossless) { $original } else { $previewFrame }
+                if (-not $frame) { continue }
                 $label = $frame.Page -replace '[^\p{L}\p{N}-]', '-'
+                if ($crop) {
+                    $label += if ($lossless) { '-Crop' } else { '-Preview' }
+                }
                 $extension = if ($lossless) { 'png' } else { 'jpg' }
                 $State.Sequence++
                 $filename = '{0:D5}-{1}-{2:HHmmssfff}-{3}x{4}.{5}' -f
                     $State.Sequence,$label,$frame.Captured,$frame.Client.Width,$frame.Client.Height,$extension
                 $path = Join-Path $State.Directory $filename
-                if ($lossless) { $frame.Image.Save($path, [Drawing.Imaging.ImageFormat]::Png) }
-                else {
-                    $width = [Math]::Min(1280, $frame.Image.Width)
+                $saved = $frame.Image
+                if ($lossless -and $crop) { $saved = $frame.Image.Clone($region,$frame.Image.PixelFormat) }
+                elseif (-not $lossless) {
+                    $limit = if ($crop) { 960 } else { 1280 }
+                    $width = [Math]::Min($limit, $frame.Image.Width)
                     $height = [Math]::Max(1, [int][Math]::Round($frame.Image.Height * $width / $frame.Image.Width))
-                    $preview = [Drawing.Bitmap]::new($frame.Image,$width,$height)
-                    try { $preview.Save($path, [Drawing.Imaging.ImageFormat]::Jpeg) }
-                    finally { $preview.Dispose() }
+                    $saved = [Drawing.Bitmap]::new($frame.Image,$width,$height)
+                }
+                try {
+                    $format = if ($lossless) { [Drawing.Imaging.ImageFormat]::Png } else { [Drawing.Imaging.ImageFormat]::Jpeg }
+                    $saved.Save($path,$format)
+                }
+                finally {
+                    if (-not [object]::ReferenceEquals($saved,$frame.Image)) { $saved.Dispose() }
                 }
                 $files.Add($filename)
+                if ($lossless -and $crop) {
+                    $location = "识别画面 $($bounds.Width)x$($bounds.Height)，无损局部图 x=$($region.X), y=$($region.Y), w=$($region.Width), h=$($region.Height)。"
+                }
             }
         }
         catch { $saveError = "保存截图失败。$($_.Exception.GetBaseException().Message)" }
         $photos = if ($files.Count) { "截图 $($files -join '、')。" }
-        $message = (@($State.Subject,$Failure,$detail,$photos,$saveError) | Where-Object { $_ }) -join ' '
+        $message = (@($State.Subject,$Failure,$detail,$location,$photos,$saveError) | Where-Object { $_ }) -join ' '
         Write-Information -Tags 'NikkeDiagnostic' -MessageData $message -InformationAction Continue
     }
     finally {
