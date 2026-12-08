@@ -1,0 +1,41 @@
+{
+    "Consumables":  {
+                        "thirtyDay":  [
+                                          "oqOlgoaJi5SakK3BPqPdLovTedHw3uzyztjhnaCkjY6QrrCyio2QsbW5vcTJwc3TpszkRJrbKbTyPqrmorzToKiwk5idiYuOpairqKqsl5yhu8HHusLHnqevZI2wcoWRZHuNOoCxdY6ak5aZc6fAn9XuuLm7mJqdcHJzUlplL5rWgF1OmF4ofo+fSqbSnJ+je6nAKbT2eL3knZ+hd3h5lqG0cKzOintsnl84kH9+LIjJnqGmhoeKodHpMKnrhZ2vaX+TPIO+L3m5PIOzWHaAV2lwMoW9hIaKf3+Bn6Ckuc7amaq3doyhN3q6MG+vNY7DTk5OOkJYQE99fn+B39/di4uQmJmfpaqvjZmpW3CVIkmNQEpnWllbcHOAoaKmv8HDObv5"
+                                      ],
+                        "challenger":  [
+                                           "k4CAkXp4b1ZScG5ur6+xpo6KpoqFl5aYVVNTX0lHdWZma1hXsrK0vLu9up2ZiFlSem5tmFFIgU1IVEpJZj05fGZmgoKDe3t8t7a4v76/29vc1tXVwri4sIuIZ1BOa2Rjjo6RmZqdg4OEfHt9uLe5vru83dzc39/f19bWz8nIenV1gYCBm5yfnp6hhYWGfn5/o6Oks6mpt5uY19PT1tXV397ehoWGh4aInp+ioaGkhoWHfHx9oqKktrCwn3Ftp4B71NPU397ei4qLi4qMoqGko6Omh4aIfHx9oqKjvr2+u56cqoWC0tHS3dzcjo6QkI+Ro6KloqKlhoWHe3p8nJychIOEs5WSuZiU1NPU3NvbkJCSkI+So6Omm5ueYWBhiImK7kO1"
+                                       ],
+                        "arkSupplyI":  [
+                                           "loKCkXp3blVRb25ur66xqJCLp4uGlpWXVVNTYElHdWZmaVZVs7O1vby9uZyYiFlSem5tmFFIgU1HU0lIZj05fmdngoGDeXp7t7a4v76/3Nzc19XVw7m5r4qHaFFOa2Njj4+Rmpqeg4KEenp8urm7vru73Nvb4N/f2NfXzsjHeHRzgYCBm5uenp6hhYSGfHx9pqans6qpt5yZ19PS1tXW3dzchYSFh4aHn5+joaGkhoWHe3p8pqWmuLGxn3Jtpn961NPU4N/fiomLjIuNoaGkpKOmh4aIfHt9paWmvr6+uZ2aqYSB0dDS397ejY2Pjo6QpKOmoqKkhoWHe3p8nZychYSEspWRt5eS1dTU29rbjo6Qj46Qo6Olm5udYWBhiImK9LUv"
+                                       ],
+                        "creditBox":  [
+                                          "5eXlz87RYmVnU1ZXQ0pQVmBlSktMSFdiR3aWSIexSIi0d5SkyMvLY2NjVWJqT15pWnGBUVZaXIKZZGVlVmFlUmBpVX2WiI2Vz83Lb2toW2VvTGmBVmJrV4CYZGhsYX6Ka3R5VWFnaWpqnJycwr++OTg3WVZUa2lmWG96WnB8W3OCY3SAWmlyZnR6XF9jpqSkZ2NgR0RENjQ0MzY3W15ee3Z0Zm90WF9lXHB+d3NyOjk4wL/BdXFua2dkVE9NSUZFPDw9RUVEe3d2f3t6qKWkWldWe3h40dDTcHZ1ZWxrdHBuZ2JfaGJfW1ZVQ0RFQT89dXNxkI2OmpeXz8/RmpycY2tvcW1rbGdkeHRxjoqIfXd1XVlXi4iJvLm7qaeo0NDS7UK0",
+                                          "5ubl1tXYxcbIbXZ/MkhYMUZVM0pcPGybQ3yqSYixS4q3eJSl0dTTzdDQt7a5UlFQREtQOk1fMkxfQXahRH6uS4u9VJvLiI+X8/Hvzs7LVFNSYWZnSUZFU1JQSUxPRFtwRoSzSoW3S4awnqSpwL27TUxLYGVmUlBQW2NmXVpaWV9hTUtKSUlKUGN0SnaXqqioYV5cSEZFT01MW2BhYF9fUFFQXmNlYGFgZGZnSkdGWVVTwcDCb2toZ2NgT0tJTktLWVpbYmVnWlhXX2huWlhXT0tJe3d20NDSaGRhXFhUbWlnXllVXFdUWlZUZ2trWFVVWVVTko6OlZKSz9DRmZeUX1tXbGlmY15aamZjf3p4bWhmX1pYh4SCtLCypKKj0NHS87Uv",
+                                          "5ubl1dTXxcfJbXZ/MkhYMUZVM0pcPGyZQ3yqSYiyS4q3d5Oj0dTTzdDQtra5UlFQREtQOk1eMkxfQHSeQ32tSou9U5nKh4+W9PLwz8/MU1JRYWVnSUZGU1JQSk1QRFtwRoSySYS1S4avnKKnwb68TUtKYGVmUU9PW2RnXlxcWF5gTUtKSkpLUWR1SneYqaenYl5bR0ZFT0xLW2BhYWBgUVJRXmJlX2BgY2ZoSkhHWFVTwL/BbmpnZmNgT0tITkxLWFpbYmZoW1lXX2htWVhXT0tKe3d20dDSaGRhW1hUbmpnX1lVW1ZTWlZUaGxsV1VUWFVSkY2NlJCRz9DRmZeUYV1YbWlnYl1Za2dkfnp4bWhmX1tYh4SDsq+wpKKi0NDR9LUv"
+                                      ],
+                        "coreDustBox":  [
+                                            "5eXk1tXYxcbIbGx3MSl1MSmDNSySOz6vQEy3RlfATGTOZGOF0dTUzM/PyMjMXltoMStoNSqONCqTPjvFQkrMSl3VR1TViIqc8vHu7e3qdnRzXVtaRkNCQz5SODFrOjOvQkTWREnVTVrVnZyg6eflamdmaGZlkIyeSEV7QT07PTs6Q0BIRUJ8REKxQUG2rqytZmNhQ0A9amdmmJOeSkZlS0xPUlVaj42NQ0FHRkJBTElbrqyubWpnV1NQSUVCWVRSYWhyV2BupKCfgXqoUE2GRkJAbmpp0NDSY2BdYV1ZamViU09MYFtXd3d7kYyMl5GeWFRoc29ulJGR0NDSaWViXlpWY2BfYVxYbmpoZ2JgcmxpeHNwdG9ssK2umpiY0dHT87Qu",
+                                            "5eXl1tTXxMXIbm54Myt2MiuENi2RPD+vQEu1R1jBTWXQZGOE0NPTzdDQx8fLXltoMixoNiuPNiyTPjvEQUnISl3UR1XUiIqc8/Lv7u7qd3V0XFpZR0RCRUBTOTJsOzSwQkTWREnUTVnTnZug6ebka2lnaGZlkIyeSUZ7Qj48Pjw7Q0BIRkN+RUOzQkK3r6ytZ2RiREA+amZml5KdS0hmTU5RVFZbj4yMREJIR0NCTElbrqyubWpnV1NQSkVDWVVSYWhyWGFvpKGggnuoUE2GRkJBb2pp0NDSZGFeYl5ZamZjVFBNYFtXd3d7kYyMmJKgWFRncm9uk5CP0NDSamZjX1tXZWJgYVxXb2poaWNhcmxpenRxc29sr6ytmZeX0NDR9LUv"
+                                        ],
+                        "battleDataBox":  [
+                                              "5ubm1dTXxMXIgnVrc08uakgrflMtmHg7qopAp4pCvJtInpJ60dTUy87Ot7e6VE9LXEs6flEweFEssYI9qYdAxJ1It5pJm5WP9PLvz8/MTUpIW1ZLSUVDRUE/XU0/g2M+vpJCvItBuJJEr6ijwr+9SUZEWFRRUEtEa2NRbmhXTkpHRkI/UUpCf2tJnHlCraysYl9cR0JAY1tIeHFdW1dTYVtYeXFZdW9eVE9LQ0A9WVRSwsHDb2tnZ2RhUEtJU05Jd29deHNgaWRfb2hdeXBeV1JOfXl40NDSaGRhW1dTbWlmX1lVXVhVamReioFue3VjYFtXkIyMlZKS0NDSmZaTYFxYbGlmYl5ZamZjfXl3cGtocWpgh4OBs6+xpKKj0dLT9LUv",
+                                              "5uXl1NPWxsfJhHhtck8taUcrfVMtl3c7q4tBpYhCv5xJn5J60NPTy87Ot7e6VFBLXUw6flEweVEssoM9qYdAw51JuJxJnZeR8/Huzs7KTUtIW1ZMSkdFRUI/XU0/g2Q+vZFCvItBuJJEsKmkwL28SkZFWVRRUEtEbGRRb2lXT0tIRkI/UEpCgGtKnXlDrqysYV5bRkJAZV1Kd3FcXFhUYl1ZeXBZdnBfVE9MQj8+WVRSwsHDb2pnZmJfUUxKU05JeHBeeXNhaWRfb2hdeHBdVVBMfHh30dDTaGRhW1dUbWlmXllVXFhVaWNdiYBte3VjYFtXkIyMlJCQ0NDSmJWSYFxXbGlmYl5ZamZjfXl3cGtocWphiISCsq6wo6Gi0dHS8rQv"
+                                          ],
+                        "growthSet":  [
+                                          "c3OXbm2WUU9wamlprKutjYjCjIfGjY2OS0pKQUBiXVx1T090o6KitLOzmZfQUlGgaml5UU7VTUyuRENSOTl7YGCJdnV2ampqnp2dsbCw3dva3Nvcv73Oi4vPSEdsW1poc2xtenNxeXh5Z2dnt7W1u7q55uTj4+Lg1NPTrq3WWVhpd3Z3hYB/fW5oenp6cnFysLCwvby76+nn5+bl397dtbTgYmBxdnV9dHKckYN/fXx9bW1um5ucurm47+7r5OLi3dzbt7biaWh5c3KAXVyRg31zc3JzampqmJeZsrGx4uDe5+Xk2tnZs7LfcG+BfXyBaml9fnVleXh5aWlpkI+Qh4aG5uTi6Obk1tXWr67cdXSHg4KEdnV2eHNsXl1ef3+A7US0",
+                                          "dHOXb26XUE5uaWhoq6qsjonDi4fFjo2PS0lJQkFiXl11Tk5yo6KitLOzmZfQUlCfaWh4UU7UTUusREJROjl8YGCJd3Z2a2pqnp2dsK+v3NrZ29nbwL7Pi4rPSUhsW1podG1teXJxeHh5Z2dntrS0urm55uXk5OPi1NPSrq3VWlhodnZ2hoCAfW5oenl6c3Nzrq2tvby67evp5+Xk4N/etrXhY2Fxc3J6dHOckoSAfHt8bW1tmpqbube28O/s5uTj3t3cuLfjaWh5cnF/XV2RhX51c3FyaWlpmZiasbCw4eDe6efm2djYtbPgcXCCfX2Baml9fnVleHh4Z2dnkJCQiIeG5uXi6efl1dTUr6/cdnWIgoKDdnV2eHRsXl1dfn5/87Qv"
+                                      ]
+                    },
+    "Materials":  {
+                      "battleData":  [
+                                         "+Pfz+fb09/by5OXim459ysK0nZmVbGVjrqmlxrqlZFVN0dLT2NrZ2NrY29nbsamgpolC3dfIt6qDj4mF7urjj4FxmpCL0tLU9vPw9fTwzsrDmnxGrY5C0LiC3NPG7OfhiIB3gHBo0NLS0tPU9/Ty3drXoINTpoZGnoE+yrFY4dZ5taSCclxPy8rN0tLT1tfX9vTxq5uHzr5doodD0cRjysBZ3q9NclE3tbGx1dTW19XY1NTV9PPvxsC4g3JV6OBx4MhUoIw9k289k4eE1dXW1NPW2NfY09LU8vDus6ytraGjsp5bsKBAtJFZfWVd0M7S09HU1tTX0tHT0NDSxsPCtKam3czLrKJ2rZpfiGFMw8LE0M/S0tDU09LU0NDS0dLT5OLh"
+                                     ],
+                      "credit":  [
+                                     "9/Xy+fXz5uXjiYmKd3V2a2loWlhXTktKbZOsRmV9QFhsV1dY1tfWzdDPiYiJgYGCdHNzYmFfUlBORUNCSmyHQ2eLRl12Q0VG7ezqmpqbcXBvfXx9Z2VjV1VTSEZEPjw7QEtXRV+FQU5dVnOJrbW7cHR2bGtqcXBwXl1bT01LQD49ODY2NDM0Ojs8bJGran6MgKvFkqyzbGppamhnWFZURkRCPjw8MzIzMzIzZYOXbo+mwMHEgqe9xOLocnV2W1lYUlBOREJBRkRENTQ0WW58apOusLS30NDSsLi+yOLoXHSEVFJQU1FQQ0FBOTg4TV1pZI2pqq2zz8/R0NDS5uXkkaOrX4qpVmBmSUdGOTg3R1FXWX6aoKWr0NDS0NDS0NHS4+Hg"
+                                 ],
+                      "coreDust":  [
+                                       "+Pf01NDR/fv3trOzn5ucdnFx6ebkX1y4RUWlV1fOfHum09PU1tjWw8HC/fv3tLGykImMgnyCTkpyRz3oQ0LVXFuqZWaxvb/E9PLvwr/A+vf18u/top+gfHaMSUWMYVb5Qj/nVVSdb3Otk5Wt+ff0wLu87ejp4NziqKStoZynPDlZQjnXQj/mXFulgIbCnaC/9/Xyrqmr0MrO39rcn5qrx8LGZ2NqQT6/SUvbZmOWiY/Mqa3R9vXyrqqqvLW5ysTIlZGUwrzAs62xUU1rUlB3gH+umJ7Rr7PP9vTxwr++mJGTqKGkp6Gkk4+Rvbi7vri8nJachIOaqa3QubzP9fPw7uzpioSFmZKUo5uenJWYlpCSmJGTcWpqpqauwMHRxMfQ5OLh"
+                                   ]
+                  }
+}

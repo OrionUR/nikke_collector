@@ -1,0 +1,98 @@
+{
+  "protocolVersion": 1,
+  "dictionaryVersion": 1,
+  "vectors": [
+    {
+      "name": "all-box-kinds",
+      "expected": {
+        "synchronizerLevel": 582,
+        "materials": {
+          "credit": 10283458,
+          "battleData": 42633823,
+          "coreDust": 6622
+        },
+        "outpost": {
+          "credit": 1081,
+          "battleData": 10963,
+          "coreDust": 107
+        },
+        "consumables": [
+          {
+            "kind": "thirtyDay",
+            "hours": null,
+            "quantity": 12
+          },
+          {
+            "kind": "challenger",
+            "hours": null,
+            "quantity": 1
+          },
+          {
+            "kind": "arkSupplyI",
+            "hours": null,
+            "quantity": 25
+          },
+          {
+            "kind": "creditBox",
+            "hours": 1,
+            "quantity": 10
+          },
+          {
+            "kind": "creditBox",
+            "hours": 8,
+            "quantity": 100
+          },
+          {
+            "kind": "creditBox",
+            "hours": 24,
+            "quantity": 9
+          },
+          {
+            "kind": "battleDataBox",
+            "hours": 2,
+            "quantity": 33
+          },
+          {
+            "kind": "battleDataBox",
+            "hours": 12,
+            "quantity": 4
+          },
+          {
+            "kind": "coreDustBox",
+            "hours": 4,
+            "quantity": 50
+          },
+          {
+            "kind": "growthSet",
+            "hours": 8,
+            "quantity": 7
+          },
+          {
+            "kind": "growthSet",
+            "hours": 168,
+            "quantity": 1
+          }
+        ]
+      },
+      "code": "NKR1.AAF_xgTC0_ME35SqFN4zuQjTVWsLCAwQARgZIQokZCYJKiEtBDMyPwgHP6gBAWpSHkU"
+    },
+    {
+      "name": "unknown-and-zero-amounts",
+      "expected": {
+        "synchronizerLevel": 10,
+        "materials": {
+          "credit": 0,
+          "battleData": null,
+          "coreDust": 5000000000
+        },
+        "outpost": {
+          "credit": 321,
+          "battleData": null,
+          "coreDust": 0
+        },
+        "consumables": []
+      },
+      "code": "NKR1.AAFbCgCA5JfQEsECAABi4KAt"
+    }
+  ]
+}

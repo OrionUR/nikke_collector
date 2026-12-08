@@ -1,0 +1,22 @@
+{
+  "dictionaryVersion": 1,
+  "fields": [
+    {"path": "synchronizerLevel", "name": "同步器等级"},
+    {"path": "materials.credit", "name": "信用点"},
+    {"path": "materials.battleData", "name": "战斗数据辑"},
+    {"path": "materials.coreDust", "name": "芯尘"},
+    {"path": "outpost.credit", "name": "信用点产出"},
+    {"path": "outpost.battleData", "name": "战斗数据辑产出"},
+    {"path": "outpost.coreDust", "name": "芯尘产出"}
+  ],
+  "hourTiers": [1, 2, 4, 8, 12, 24],
+  "boxKinds": {
+    "thirtyDay": {"id": 1, "name": "30天成长补给箱", "hours": "none"},
+    "challenger": {"id": 2, "name": "挑战者成长宝箱", "hours": "none"},
+    "arkSupplyI": {"id": 3, "name": "方舟官方补给物资 I", "hours": "none"},
+    "creditBox": {"id": 4, "name": "信用点盒", "displayName": "信用点箱", "hours": "tier"},
+    "battleDataBox": {"id": 5, "name": "战斗数据辑盒", "displayName": "战斗数据箱", "hours": "tier"},
+    "coreDustBox": {"id": 6, "name": "芯尘盒", "displayName": "芯尘箱", "hours": "tier"},
+    "growthSet": {"id": 7, "name": "成长套组", "hours": "extended"}
+  }
+}

@@ -1,0 +1,48 @@
+﻿function Invoke-NikkeCaptureSession {
+    param(
+        [Parameter(Mandatory)]$Collector,
+        [string[]]$Names,
+        [switch]$Resources,
+        [string]$DiagnosticDirectory,
+        [Threading.CancellationToken]$Cancellation = [Threading.CancellationToken]::None
+    )
+    if (-not $Names.Count -and -not $Resources) { throw '请选择要采集的内容。' }
+
+    $phases = [ordered]@{}
+    if ($Names.Count) { $phases.Characters = '妮姬' }
+    if ($Resources) { $phases.Resources = '资源' }
+    $results = [ordered]@{ Characters = $null; Resources = $null; Stopped = $false; Issues = @() }
+    $issues = [Collections.Generic.List[string]]::new()
+
+    foreach ($phase in $phases.Keys) {
+        if ($Cancellation.IsCancellationRequested) { $results.Stopped = $true; break }
+        $label = $phases[$phase]
+        Write-Information -MessageData ([pscustomobject]@{
+            Phase = $phase; Message = "正在采集$label"
+        }) -InformationAction Continue
+
+        try {
+            $captureOptions = @{ Cancellation = $Cancellation }
+            if ($DiagnosticDirectory) {
+                $captureOptions.DiagnosticDirectory = Join-Path $DiagnosticDirectory $phase.ToLowerInvariant()
+            }
+            $output = @(if ($phase -eq 'Characters') {
+                & $Collector -Names $Names @captureOptions
+            } else {
+                & $Collector -AccountResources @captureOptions
+            })
+            if ($output.Count -ne 1) { throw '采集流程未返回完整结果。' }
+            $results[$phase] = $output[0]
+        }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($Cancellation.IsCancellationRequested -or $cause -is [OperationCanceledException]) {
+                $results.Stopped = $true
+                break
+            }
+            $issues.Add("${label}采集失败。$($cause.Message)")
+        }
+    }
+    $results.Issues = $issues.ToArray()
+    return [pscustomobject]$results
+}

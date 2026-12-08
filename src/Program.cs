@@ -1,0 +1,74 @@
+using System;
+using System.IO;
+using System.Management.Automation;
+using System.Management.Automation.Runspaces;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.PowerShell;
+
+[assembly: AssemblyTitle("NIKKE Collector")]
+[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyInformationalVersion("0.3.0")]
+
+namespace NikkeCollector
+{
+    internal static class Program
+    {
+        private const string InstanceName = @"Local\NikkeCollector.Desktop";
+
+        [STAThread]
+        private static int Main()
+        {
+            try
+            {
+                StartupPermissions.RequireAdministrator();
+                Mutex instance;
+                bool first;
+                try
+                {
+                    instance = new Mutex(false, InstanceName, out first);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // An elevated copy may have created a marker that this process cannot open.
+                    return 0;
+                }
+                using (instance)
+                {
+                    if (first)
+                        RunCollector();
+                }
+                return 0;
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(error.Message, "NIKKE 采集器", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return 1;
+            }
+        }
+
+        private static void RunCollector()
+        {
+            string entry = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "NikkeCollector.ps1");
+            if (!File.Exists(entry))
+                throw new FileNotFoundException("找不到采集界面脚本，请在项目目录中启动程序。", entry);
+            InitialSessionState settings = InitialSessionState.CreateDefault2();
+            settings.ExecutionPolicy = ExecutionPolicy.RemoteSigned;
+            using (Runspace runspace = RunspaceFactory.CreateRunspace(settings))
+            {
+                runspace.ApartmentState = ApartmentState.STA;
+                runspace.ThreadOptions = PSThreadOptions.UseCurrentThread;
+                runspace.Open();
+                using (PowerShell session = PowerShell.Create())
+                {
+                    session.Runspace = runspace;
+                    session.AddCommand(entry);
+                    session.Invoke();
+                    if (session.HadErrors)
+                        throw new InvalidOperationException(session.Streams.Error[0].ToString());
+                }
+            }
+        }
+    }
+}

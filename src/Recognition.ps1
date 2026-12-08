@@ -1,0 +1,531 @@
+﻿$script:GlyphProfiles = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'digit-profiles.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$script:AffixNames = @(
+    '最大装弹数增加', '蓄力速度增加', '优越代码伤害增加', '蓄力伤害增加',
+    '攻击力增加', '命中率增加', '防御力增加', '暴击伤害增加', '暴击率增加'
+)
+$script:SkillAreas = @(
+    @(2230,1086,30,17),
+    @(2230,1191,30,17),
+    @(2393,1155,47,23)
+)
+$script:GearLevelAreas = [ordered]@{
+    '头部' = @(2152,1048,27,27)
+    '身躯' = @(2328,1060,27,27)
+    '臂部' = @(2152,1195,27,27)
+    '腿部' = @(2328,1211,27,27)
+}
+
+$bundle = Join-Path $PSScriptRoot 'roster-bundle.json'
+$script:KnownNames = if ([IO.File]::Exists($bundle)) {
+    (Read-NikkeCatalogData $bundle).characters.official_name
+} else {
+    (Read-NikkeCatalogData (Join-Path $PSScriptRoot 'character-names-cn.json')).names
+}
+
+function Initialize-NikkeNames {
+    param([string[]]$AdditionalNames = @())
+    $script:NameLabels = @{}
+    foreach ($name in $script:KnownNames + $AdditionalNames) {
+        $script:NameLabels[(Get-NikkeNameKey $name)] = $name
+    }
+    $script:VariantLabels = foreach ($key in $script:NameLabels.Keys) {
+        if ($key.Contains(':')) {
+            $base, $suffix = $key -split ':', 2
+            [pscustomobject]@{ Name = $script:NameLabels[$key]; Base = $base; Suffix = $suffix }
+        }
+    }
+}
+Initialize-NikkeNames
+
+function Read-NikkeNameFragment {
+    param([System.Drawing.Bitmap]$Image, [switch]$Context)
+    if ($Context) {
+        foreach ($rise in 0,9,15) {
+            $label = [NikkeCollector.Raster]::Straighten($Image, [Drawing.Rectangle]::new(2317,304,172,54), $rise)
+            try {
+                foreach ($stretch in 1.2,1.5,0.85) {
+                    $line = [NikkeCollector.Raster]::AddNameContext($label, $stretch)
+                    try {
+                        foreach ($ink in 'Original','Light') {
+                            foreach ($scale in 1,2) {
+                                $text = Read-NikkeText $line @(0,0,285,122) $scale $ink
+                                if ($text -match '^角色[,，。、-]*(.+)$') {
+                                    $fragment = Get-NikkeNameKey $Matches[1]
+                                    if ($fragment.Trim(':')) { $fragment }
+                                }
+                            }
+                        }
+                    }
+                    finally { $line.Dispose() }
+                }
+            }
+            finally { $label.Dispose() }
+        }
+        return
+    }
+    $straight = [NikkeCollector.Raster]::Straighten($Image, [Drawing.Rectangle]::new(2318,301,171,61), 9)
+    try { $aligned = Read-NikkeText $straight @(0,0,171,70) 3 Light }
+    finally { $straight.Dispose() }
+    $texts = @($aligned,
+        (Read-NikkeText $Image @(2318,300,171,65) 2),
+        (Read-NikkeText $Image @(2318,303,163,59) 3 Light),
+        (Read-NikkeText $Image @(2315,301,174,62) 2 Light),
+        (Read-NikkeText $Image @(2317,306,164,55) 1),
+        (Read-NikkeText $Image @(2320,312,159,42) 2 Light)
+    )
+    foreach ($text in $texts) {
+        $fragment = Get-NikkeNameKey $text
+        if ($fragment.Trim(':') -and $fragment.Split(':').Length -le 2) { $fragment }
+    }
+}
+
+function Confirm-NikkeNamePart {
+    param([string[]]$Candidates)
+    $groups = @($Candidates | Group-Object | Sort-Object Count -Descending)
+    if ($groups.Count -and $groups[0].Count -ge 2 -and
+        ($groups.Count -eq 1 -or $groups[0].Count -gt $groups[1].Count)) {
+        return $groups[0].Name
+    }
+}
+
+function Resolve-NikkeNameFragments {
+    param([string[]]$Samples)
+    $withSeparator = @($Samples | Where-Object { $_.Contains(':') })
+    $plain = @($Samples | ForEach-Object { $_.TrimStart(':') } | Where-Object { -not $_.Contains(':') })
+    if ($withSeparator.Count) {
+        $full = @($withSeparator | Where-Object { $script:NameLabels.ContainsKey($_) } | Select-Object -Unique)
+        if ($full.Count -eq 1) { return $script:NameLabels[$full[0]] }
+        if ($full.Count -gt 1) { return }
+
+        $left = @($withSeparator | ForEach-Object { $_.Split(':')[0] } | Where-Object { $_ })
+        $right = @($withSeparator | ForEach-Object { $_.Split(':')[1] } | Where-Object Length -ge 1)
+        $variants = @(foreach ($label in $script:VariantLabels) {
+            $prefix = $left | Where-Object { $label.Base.EndsWith($_, [StringComparison]::Ordinal) } |
+                Sort-Object Length -Descending | Select-Object -First 1
+            if (-not $prefix) {
+                $prefix = Confirm-NikkeNamePart @($plain | Where-Object {
+                    $_.Length -ge 3 -and $label.Base.StartsWith($_, [StringComparison]::Ordinal)
+                })
+            }
+            if (-not $prefix) { continue }
+            $suffix = @($right | ForEach-Object {
+                if ($label.Suffix.StartsWith($_, [StringComparison]::Ordinal)) { $_ }
+                elseif ($_.Length -ge 3 -and $label.Suffix.StartsWith($_.Substring(0, $_.Length - 1), [StringComparison]::Ordinal)) {
+                    $_.Substring(0, $_.Length - 1)
+                }
+            })
+            $suffix += @($plain | Where-Object { $_.Length -ge 2 -and $label.Suffix.Contains($_) })
+            $best = $suffix | Sort-Object Length -Descending | Select-Object -First 1
+            if ($best) {
+                [pscustomobject]@{ Name = $label.Name; Score = 2 * $prefix.Length + $best.Length }
+            }
+        })
+        $ranked = @($variants | Sort-Object Score -Descending | Select-Object -First 2)
+        if ($ranked.Count -eq 1 -or ($ranked.Count -eq 2 -and $ranked[0].Score -gt $ranked[1].Score)) {
+            return $ranked[0].Name
+        }
+        if ($ranked.Count -gt 1) { return }
+        $confirmedBase = Confirm-NikkeNamePart @($left | Where-Object { $_.Length -ge 2 })
+        if ($confirmedBase) {
+            $knownVariants = @($script:VariantLabels | Where-Object Base -ceq $confirmedBase)
+            if ($knownVariants.Count -eq 1) { return $knownVariants[0].Name }
+            if ($knownVariants.Count -gt 1) { return }
+        }
+    }
+
+    $exact = @($plain | Where-Object { $script:NameLabels.ContainsKey($_) })
+    $name = Confirm-NikkeNamePart $exact
+    if ($name) { return $script:NameLabels[$name] }
+    if ($exact.Count -gt 1) { return }
+
+    # A scrolling name can show its first and last characters in different frames.
+    $covered = @(foreach ($key in $script:NameLabels.Keys) {
+        if ($key.Contains(':') -or $key.Length -lt 4) { continue }
+        $prefix = $plain | Where-Object { $_.Length -ge 2 -and $key.StartsWith($_, [StringComparison]::Ordinal) } |
+            Sort-Object Length -Descending | Select-Object -First 1
+        $suffix = $plain | Where-Object { $_.Length -ge 2 -and $key.EndsWith($_, [StringComparison]::Ordinal) } |
+            Sort-Object Length -Descending | Select-Object -First 1
+        if ($prefix -and $suffix -and $prefix.Length + $suffix.Length -gt $key.Length) {
+            $script:NameLabels[$key]
+        }
+        elseif ($key -match '^[A-Z0-9]+[\p{IsCJKUnifiedIdeographs}]+$') {
+            $latin = $key -replace '[\p{IsCJKUnifiedIdeographs}]', ''
+            $cjk = $key.Substring($latin.Length)
+            if ($latin -cin $plain -and $cjk -cin $plain) { $script:NameLabels[$key] }
+        }
+    })
+    if ($covered.Count -eq 1) { return $covered[0] }
+
+    $longMatches = @($(foreach ($sample in $plain | Group-Object | Where-Object { $_.Count -ge 2 -and $_.Name.Length -ge 3 }) {
+        $keys = @($script:NameLabels.Keys | Where-Object {
+            $_.Length -eq $sample.Name.Length + 1 -and
+                ($_.StartsWith($sample.Name, [StringComparison]::Ordinal) -or $_.EndsWith($sample.Name, [StringComparison]::Ordinal))
+        })
+        if ($keys.Count -eq 1) { $script:NameLabels[$keys[0]] }
+    }) | Select-Object -Unique)
+    if ($longMatches.Count -eq 1 -and (-not $exact.Count -or $script:NameLabels[$exact[0]] -ceq $longMatches[0])) {
+        return $longMatches[0]
+    }
+
+    $near = @(foreach ($sample in $plain | Group-Object | Where-Object { $_.Count -ge 3 -and $_.Name.Length -ge 3 }) {
+        foreach ($key in $script:NameLabels.Keys) {
+            if ($key.Length -ne $sample.Name.Length -or $key.Contains(':')) { continue }
+            $difference = 0
+            for ($i = 0; $i -lt $key.Length; $i++) {
+                if ($key[$i] -cne $sample.Name[$i]) { $difference++ }
+            }
+            if ($difference -eq 1) { $script:NameLabels[$key] }
+        }
+    })
+    $unique = @($near | Select-Object -Unique)
+    if ($unique.Count -eq 1 -and (-not $exact.Count -or $script:NameLabels[$exact[0]] -ceq $unique[0])) {
+        return $unique[0]
+    }
+    if ($exact.Count -eq 1) { return $script:NameLabels[$exact[0]] }
+}
+
+function Confirm-NikkeVariantSuffix {
+    param([string]$Suffix, [string[]]$Samples)
+    $parts = @($Samples | ForEach-Object { ($_ -split ':')[-1] })
+    if ($parts -ccontains $Suffix) { return $true }
+    $prefix = $parts | Where-Object { $_.Length -ge 2 -and $Suffix.StartsWith($_, [StringComparison]::Ordinal) } |
+        Sort-Object Length -Descending | Select-Object -First 1
+    $ending = $parts | Where-Object { $_.Length -ge 2 -and $Suffix.EndsWith($_, [StringComparison]::Ordinal) } |
+        Sort-Object Length -Descending | Select-Object -First 1
+    return ($prefix -and $ending -and ($prefix.Length + $ending.Length -gt $Suffix.Length))
+}
+
+function Get-NikkeUniqueQuerySuffix {
+    param([string]$Query)
+    $key = Get-NikkeNameKey $Query
+    $parts = $key -split ':', 2
+    if ($parts.Count -eq 2) {
+        $suffix = $parts[1]
+        if ($suffix.Length -ge 3 -and @($script:VariantLabels | Where-Object {
+            $_.Suffix.Contains($suffix)
+        }).Count -eq 1) { return $suffix }
+    }
+    elseif ($key -cmatch '^[\p{IsCJKUnifiedIdeographs}]{5,}$') {
+        # A long rolling label can consistently clip its first character.
+        $suffix = $key.Substring(1)
+        if (-not $script:NameLabels.Keys.Where({
+            $_ -cne $key -and $_.Contains($suffix)
+        }, 'First').Count) { return $suffix }
+    }
+}
+
+function Read-NikkeRoleName {
+    param($Role, [Threading.CancellationToken]$Cancellation, [switch]$VerifySelection, [string]$VerifiedQuery)
+    $samples = [Collections.Generic.List[string]]::new()
+    $tabs = @($Role.Detail, $Role.Skills, $Role.ReturnDetail).Where({ $null -ne $_ })
+    foreach ($tab in $tabs) {
+        foreach ($candidate in @(Read-NikkeNameFragment $tab.Frame.Image)) { $samples.Add($candidate) }
+    }
+    $name = Resolve-NikkeNameFragments $samples.ToArray()
+    $marqueeNames = @($script:VariantLabels.Base | Where-Object Length -ge 4)
+    if ($VerifySelection) {
+        # A short label in a search hit can also be part of a variant's rolling name.
+        $marqueeNames += @($script:VariantLabels.Base) + @($script:VariantLabels.Suffix)
+        if ($name) {
+            $key = Get-NikkeNameKey $name
+            if ($script:NameLabels.Keys.Where({ $_ -cne $key -and $_.Contains($key) }, 'First').Count) {
+                $marqueeNames += $key
+            }
+        }
+    }
+    $checkMarquee = $name -and $marqueeNames -ccontains (Get-NikkeNameKey $name)
+    if ($name -and -not $checkMarquee) { return $name }
+    foreach ($tab in $tabs) {
+        foreach ($candidate in @(Read-NikkeNameFragment $tab.Frame.Image -Context)) { $samples.Add($candidate) }
+    }
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $active = $tabs[-1]
+    $signature = $active.Signature
+    $window = $active.Frame.Window
+    $uniqueSuffix = if ($VerifiedQuery) { Get-NikkeUniqueQuerySuffix $VerifiedQuery }
+    do {
+        $name = Resolve-NikkeNameFragments $samples.ToArray()
+        if ($name -and ($marqueeNames -cnotcontains (Get-NikkeNameKey $name) -or
+            $window -eq [IntPtr]::Zero -or $watch.Elapsed.TotalSeconds -ge 4.5)) { return $name }
+        # A verified full-name search returned one card. Confirm it with a unique part of the rolling label.
+        if (-not $name -and $uniqueSuffix -and (Confirm-NikkeVariantSuffix $uniqueSuffix $samples.ToArray())) {
+            return $VerifiedQuery
+        }
+        if ($window -eq [IntPtr]::Zero) { break }
+        Assert-NikkeRunning $Cancellation
+        Start-Sleep -Milliseconds 180
+        $frame = [NikkeCollector.Desktop]::Capture($window)
+        try {
+            $shape = Get-NikkeRoleSignature $frame.Image $active.OffsetY
+            if (-not [NikkeCollector.Raster]::SameRoleShape($signature, $shape)) {
+                throw '读取滚动角色名时，详情页身份发生变化。'
+            }
+            foreach ($candidate in @(Read-NikkeNameFragment $frame.Image)) { $samples.Add($candidate) }
+        }
+        finally { $frame.Dispose() }
+    } while ($watch.Elapsed.TotalSeconds -lt 8.5)
+    throw [FormatException]::new("角色名称无法确认（$(($samples | Select-Object -Unique) -join ' / ')）。")
+}
+
+
+function Read-NikkeStarLevel {
+    param([System.Drawing.Bitmap]$Image)
+    $gold = [NikkeCollector.Raster]::CountGold($Image, [Drawing.Rectangle]::new(2308,241,179,62))
+    $base = [int][Math]::Round($gold / 410.0)
+    if ($base -gt 3 -or [Math]::Abs($gold - $base * 410) -gt 160) {
+        throw "星星图形无法确认（$gold）。"
+    }
+    $area = [Drawing.Rectangle]::new(2428,234,58,62)
+    $purple = [NikkeCollector.Raster]::CountPurple($Image, $area)
+    if ($purple -lt 170) { return @{ Stars = $base; Display = "$base 星" } }
+    if ($base -ne 3) { throw '核心强化标志与基础星级不一致。' }
+    $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, [Drawing.Rectangle]::new(2433,248,43,29), 'White'))
+    if ($glyphs.Count -eq 2) {
+        try {
+            $prefix = Read-NikkeGlyph $glyphs[0] $script:GlyphProfiles.corePrefix
+            $suffix = Read-NikkeGlyph $glyphs[1] $script:GlyphProfiles.coreSuffix
+            if ($prefix -ceq 'M' -and $suffix -ceq 'MAX') { return @{ Stars = 10; Display = '3 星 + MAX' } }
+            if ($prefix -ceq '0' -and $suffix -match '^[1-6]$') {
+                return @{ Stars = 3 + [int]$suffix; Display = "3 星 + 0$suffix" }
+            }
+        }
+        catch {
+            # OCR also covers core levels with no usable glyph sample.
+        }
+    }
+    $reads = @(
+        (Read-NikkeText $Image @(2435,250,36,25) 4),
+        (Read-NikkeText $Image @(2435,247,40,33) 3),
+        (Read-NikkeText $Image @(2435,246,40,36) 4 Light)
+    )
+    foreach ($text in $reads) {
+        $core = ($text.ToUpperInvariant().Normalize([Text.NormalizationForm]::FormD) -replace '\p{Mn}','') -replace '^[OØ〇BD](?=[1-6]$)', '0'
+        if ($core -match 'MAX') { return @{ Stars = 10; Display = '3 星 + MAX' } }
+        if ($core -match '^0[1-6]$') {
+            return @{ Stars = 3 + [int]$core; Display = "3 星 + $core" }
+        }
+    }
+    throw "核心强化数字无法确认（$($reads -join ' / ')）。"
+}
+
+function Read-NikkeGlyph {
+    param([NikkeCollector.Glyph]$Glyph, $Profiles)
+    $best = $null
+    $lowest = [double]::PositiveInfinity
+    $second = [double]::PositiveInfinity
+    foreach ($profile in $Profiles.PSObject.Properties) {
+        $distance = [double]::PositiveInfinity
+        foreach ($sample in $profile.Value) {
+            $score = [NikkeCollector.Glyphs]::Distance($Glyph, $sample.shape, $sample.aspect)
+            $distance = [Math]::Min($distance, $score)
+        }
+        if ($distance -lt $lowest) {
+            $second = $lowest
+            $lowest = $distance
+            $best = $profile.Name
+        }
+        elseif ($distance -lt $second) { $second = $distance }
+    }
+    if ($lowest -gt 0.23 -or $second - $lowest -lt 0.034) {
+        throw ('数字字形不明确（最佳匹配 {0}，距离 {1:N3}，次佳距离 {2:N3}）。' -f $best,$lowest,$second)
+    }
+    return $best
+}
+
+function Read-NikkePercentage {
+    param([System.Drawing.Bitmap]$Image, [int]$Center)
+    $area = [Drawing.Rectangle]::new(1282, ($Center - 13), 186, 27)
+    $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, $area, 'GearValue'))
+    for ($i = $glyphs.Count - 1; $i -gt 0; $i--) {
+        if ($glyphs[$i].Bounds.Left - $glyphs[$i - 1].Bounds.Right -gt 18) {
+            $glyphs = @($glyphs[$i..($glyphs.Count - 1)])
+            break
+        }
+    }
+    if ($glyphs.Count -lt 5 -or $glyphs.Count -gt 7) { throw "词条数字的字符数异常（$($glyphs.Count)）。" }
+    $read = -join $(for ($index = 0; $index -lt $glyphs.Count; $index++) {
+        $glyph = $glyphs[$index]
+        if ($index -eq $glyphs.Count - 1) {
+            $template = $script:GlyphProfiles.gear.'%' | Where-Object {
+                [NikkeCollector.Glyphs]::Distance($glyph, $_.shape, $_.aspect) -lt 0.24
+            } | Select-Object -First 1
+            if (-not $template) { throw '百分号字形无法确认。' }
+            '%'
+        }
+        elseif ($glyph.Bounds.Height -le 6 -and $glyph.Bounds.Width -le 6) { '.' }
+        elseif ($glyph.Bounds.Width -le $glyph.Bounds.Height * 0.53) {
+            $one = $script:GlyphProfiles.gear.'1'[0]
+            if ([NikkeCollector.Glyphs]::Distance($glyph, $one.shape, $one.aspect) -gt 0.25) {
+                throw '窄数字字形无法确认。'
+            }
+            '1'
+        }
+        else { [NikkeCollector.Glyphs]::ReadSegmentDigit($glyph) }
+    })
+    if ($read -notmatch '^\d{1,3}\.\d{2}%$') { throw "词条百分比格式无法确认（$read）。" }
+    return $read
+}
+
+function Read-NikkeAffix {
+    param([System.Drawing.Bitmap]$Image, [int]$Center)
+    foreach ($area in @(,@(1089,($Center-16),192,32) + ,@(1087,($Center-19),209,32))) {
+        $labelText = Read-NikkeText $Image $area 4
+        if ($labelText.Contains('未获得效果')) { return }
+        foreach ($label in $script:AffixNames) {
+            if ($labelText.Contains($label)) { return ,@($label, (Read-NikkePercentage $Image $Center)) }
+        }
+    }
+    foreach ($adjustment in 0,-4,3) {
+        $area = @(1090,($Center - 16 + $adjustment),315,33)
+        foreach ($ink in 'Original','Dark','Light') {
+            $text = Read-NikkeText $Image $area 3 $ink
+            if ($text.Contains('未获得效果')) { return }
+            foreach ($label in $script:AffixNames) {
+                if ($text.Contains($label)) {
+                    return ,@($label, (Read-NikkePercentage $Image $Center))
+                }
+            }
+        }
+    }
+    throw "无法确认词条名称或空槽（OCR 为 $text）。"
+}
+
+function Read-NikkeGearRow {
+    param($Observation, [int]$Center)
+    try {
+        $value = Read-NikkeAffix $Observation.Frame.Image $Center
+    }
+    catch {
+        if (-not $Observation.AlternateFrame) { throw }
+        $value = Read-NikkeAffix $Observation.AlternateFrame.Image $Center
+    }
+    if ($null -ne $value) { return ,$value }
+}
+
+function Read-NikkeGearLevel {
+    param($Role, [string]$Part)
+    $area = $script:GearLevelAreas[$Part]
+    $reads = foreach ($detail in $Role.Detail, $Role.ReturnDetail) {
+        if (-not $detail) { continue }
+        $rectangle = [Drawing.Rectangle]::new($area[0], ($area[1] + $detail.OffsetY), $area[2], $area[3])
+        $glyphs = @([NikkeCollector.Glyphs]::Segment($detail.Frame.Image, $rectangle, 'White') |
+            Where-Object { $_.Bounds.Height -ge 17 })
+        if ($glyphs.Count -ne 2) { continue }
+        try {
+            $level = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.gearLevel })
+            if ($level -cmatch '^0[0-5]$') { $level }
+        }
+        catch {
+            # The return frame can retain white strokes lost to anti-aliasing in the first frame.
+        }
+    }
+    $levels = @($reads | Select-Object -Unique)
+    if ($levels.Count -eq 1) { return $levels[0] }
+    if ($levels.Count -gt 1) { throw "两张装备详情的等级读数不一致（$($levels -join ' / ')）。" }
+    throw '无法确认装备卡左下角的两位等级。'
+}
+
+function Read-NikkeSkills {
+    param([System.Drawing.Bitmap]$Image, [int]$OffsetY)
+    foreach ($area in $script:SkillAreas) {
+        $rectangle = [Drawing.Rectangle]::new($area[0],($area[1] + $OffsetY),$area[2],$area[3])
+        $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, $rectangle, 'White'))
+        $number = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.skills })
+        if ($number -notmatch '^(?:[1-9]|10)$') { throw "无法确认技能等级（$number）。" }
+        [int]$number
+    }
+}
+
+function Read-NikkeCollection {
+    param([System.Drawing.Bitmap]$Image)
+    $favorite = [NikkeCollector.Raster]::CountFavoriteStars($Image)
+    if ($favorite) {
+        foreach ($area in @(,@(953,939,275,54) + ,@(962,940,369,49) + ,@(950,928,445,68))) {
+            foreach ($ink in 'Original','Dark') {
+                $name = Read-NikkeText $Image $area 3 $ink
+                if ($name -match '^[\p{IsCJKUnifiedIdeographs}]{2,}$') {
+                    return [ordered]@{ name = $name; stage = $favorite; type = 'favorite' }
+                }
+            }
+        }
+        throw '无法确认珍藏品名称。'
+    }
+    $name = $null
+    foreach ($area in @(,@(966,1008,422,46) + ,@(964,1001,431,59) + ,@(964,1012,373,40))) {
+        foreach ($style in @(,@(2,'Original') + ,@(3,'Original') + ,@(3,'Dark'))) {
+            $read = Read-NikkeText $Image $area $style[0] $style[1]
+            $read = $read -replace '[戏戲]斗指挥官娃娃','战斗指挥官娃娃'
+            if ($read -match '(?<name>(午睡|料理|运动|购物|咖啡|战斗)指挥官娃娃)(?<limited>\(限量版\))?') {
+                $name = $Matches.name
+                if ($Matches.limited) { $name += '（限量版）' }
+                break
+            }
+        }
+        if ($name) { break }
+    }
+    $level = $null
+    foreach ($area in @(,@(1074,967,96,32) + ,@(1071,960,92,44) + ,@(1073,967,77,34))) {
+        foreach ($ink in 'Light','Original') {
+            $stage = Read-NikkeText $Image $area 3 $ink
+            if ($stage -match '^(?<level>1[0-5]|[0-9])阶段$') {
+                $level = [int]$Matches.level
+                break
+            }
+        }
+        if ($null -ne $level) { break }
+    }
+    if ($null -eq $level -or -not $name) {
+        throw "无法确认收藏品名称或阶段（$read / $stage）。"
+    }
+    $badge = [Drawing.Rectangle]::new(960,960,205,37)
+    $quality = if ($name.EndsWith('（限量版）') -or [NikkeCollector.Raster]::CountPurple($Image,$badge) -gt 350) {
+        'SR'
+    } else { 'R' }
+    return [ordered]@{ name = $name; stage = $level; type = $quality }
+}
+
+function Read-NikkeRecord {
+    param($Role, [Threading.CancellationToken]$Cancellation)
+    $name = if ($Role.Name) { $Role.Name } else { Read-NikkeRoleName $Role $Cancellation }
+    $stars = Read-NikkeStarLevel $Role.Detail.Frame.Image
+    $gear = [ordered]@{}
+    $gearLevels = [ordered]@{}
+    foreach ($part in $Role.Gear.Keys) {
+        $observation = $Role.Gear[$part]
+        if ($null -ne $observation) {
+            try { $gearLevels[$part] = Read-NikkeGearLevel $Role $part }
+            catch { throw "${name}的${part}装备等级读取失败。$($_.Exception.Message)" }
+        }
+        if ($null -eq $observation -or -not $observation.RowsY.Count) {
+            $gear[$part] = @($null, $null, $null)
+            continue
+        }
+        $rows = [Collections.Generic.List[object]]::new()
+        foreach ($center in $observation.RowsY) {
+            try {
+                $rows.Add((Read-NikkeGearRow $observation $center))
+            }
+            catch {
+                throw "$name 的${part}第 $($rows.Count + 1) 条词条读取失败。$($_.Exception.Message)"
+            }
+        }
+        $gear[$part] = $rows.ToArray()
+    }
+    $collection = $null
+    if ($Role.Collection) {
+        try { $collection = Read-NikkeCollection $Role.Collection.Frame.Image }
+        catch {
+            if (-not $Role.Collection.AlternateFrame) { throw }
+            $collection = Read-NikkeCollection $Role.Collection.AlternateFrame.Image
+        }
+    }
+    return [ordered]@{
+        name = $name
+        starDisplay = $stars.Display
+        stars = $stars.Stars
+        skills = @(Read-NikkeSkills $Role.Skills.Frame.Image $Role.Skills.OffsetY)
+        collection = $collection
+        gear = $gear
+        gearLevels = $gearLevels
+    }
+}

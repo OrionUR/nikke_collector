@@ -1,0 +1,289 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="选择妮姬" Width="1100" Height="680" MinWidth="920" MinHeight="500"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" SizeToContent="Manual"
+        ResizeMode="CanResizeWithGrip" Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}"
+        FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="NikkeTheme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+            <DataTemplate x:Key="FilterOption">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="16" Height="16" Margin="0,0,5,0" CornerRadius="3">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Backed}" Value="True">
+                                        <Setter Property="Background" Value="{StaticResource Emblem}"/>
+                                        <Setter Property="Padding" Value="2"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Icon}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <Image Source="{Binding Icon}" Stretch="Uniform"/>
+                    </Border>
+                    <TextBlock Text="{Binding Value}" VerticalAlignment="Center"/>
+                </StackPanel>
+            </DataTemplate>
+            <Style x:Key="CatalogFilter" TargetType="ComboBox">
+                <Setter Property="Height" Value="32"/>
+                <Setter Property="MinWidth" Value="120"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+                <Setter Property="ItemTemplate" Value="{StaticResource FilterOption}"/>
+                <Setter Property="ItemContainerStyle">
+                    <Setter.Value>
+                        <Style TargetType="ComboBoxItem">
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ComboBoxItem">
+                                        <Border x:Name="OptionBorder" Background="Transparent" Padding="8,6" CornerRadius="4">
+                                            <ContentPresenter/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsHighlighted" Value="True">
+                                                <Setter TargetName="OptionBorder" Property="Background" Value="{StaticResource Selected}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="OptionBorder" Property="Background" Value="{StaticResource Selected}"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </Setter.Value>
+                </Setter>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ComboBox">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="Field" Grid.ColumnSpan="2" Background="{StaticResource ControlFill}"
+                                        BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="5"/>
+                                <ToggleButton x:Name="DropDownToggle" Focusable="False" Cursor="Hand"
+                                              IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                    <ToggleButton.Template>
+                                        <ControlTemplate TargetType="ToggleButton">
+                                            <Border Background="Transparent"/>
+                                        </ControlTemplate>
+                                    </ToggleButton.Template>
+                                </ToggleButton>
+                                <TextBlock x:Name="Placeholder" Text="{TemplateBinding Tag}" VerticalAlignment="Center"
+                                           Foreground="{StaticResource Muted}" Margin="18,0,18,0" IsHitTestVisible="False" Visibility="Collapsed"/>
+                                <Path x:Name="Chevron" Data="M0,0 L4,4 L8,0" Stroke="{StaticResource Muted}" StrokeThickness="1"
+                                      HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0"
+                                      IsHitTestVisible="False" Visibility="Collapsed"/>
+                                <ContentPresenter x:Name="SelectedOption" Content="{TemplateBinding SelectionBoxItem}"
+                                                  ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                                  VerticalAlignment="Center" Margin="18,0,3,0" IsHitTestVisible="False"/>
+                                <Button Grid.Column="1" x:Name="ResetFilter" Width="22" Content="×" Style="{StaticResource LinkButton}"
+                                        AutomationProperties.Name="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}, StringFormat='复位{0}筛选'}"
+                                        Padding="1" Margin="0,1,1,1"/>
+                                <Popup Grid.ColumnSpan="2" x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True"
+                                       VerticalOffset="3" IsOpen="{TemplateBinding IsDropDownOpen}">
+                                    <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                            CornerRadius="5" Padding="3" MinWidth="{TemplateBinding ActualWidth}">
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="260">
+                                            <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                        </ScrollViewer>
+                                    </Border>
+                                </Popup>
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="SelectedIndex" Value="-1">
+                                    <Setter TargetName="Placeholder" Property="Visibility" Value="Visible"/>
+                                    <Setter TargetName="Chevron" Property="Visibility" Value="Visible"/>
+                                    <Setter TargetName="ResetFilter" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="SelectedOption" Property="Visibility" Value="Collapsed"/>
+                                </Trigger>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                    <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                </Trigger>
+                                <Trigger Property="IsDropDownOpen" Value="True">
+                                    <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                </Trigger>
+                                <Trigger SourceName="ResetFilter" Property="Visibility" Value="Visible">
+                                    <Setter TargetName="Field" Property="Background" Value="{StaticResource Selected}"/>
+                                    <Setter TargetName="Field" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <Style x:Key="CatalogTile" TargetType="ToggleButton">
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Grid>
+                                <Border x:Name="Card" Padding="2" CornerRadius="10" BorderThickness="1"
+                                        Background="{StaticResource ControlFill}" BorderBrush="{StaticResource Line}">
+                                    <Grid>
+                                        <ContentPresenter HorizontalAlignment="Stretch"/>
+                                        <Border x:Name="Mark" Visibility="Collapsed" Background="{StaticResource Accent}"
+                                                BorderBrush="{StaticResource Surface}" BorderThickness="2" CornerRadius="9"
+                                                Width="30" Height="28" Margin="0,4,4,0" VerticalAlignment="Top" HorizontalAlignment="Right"
+                                                IsHitTestVisible="False">
+                                            <TextBlock Text="✓" FontSize="17" FontWeight="Bold" Foreground="{StaticResource AccentInk}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-1,0,0"/>
+                                        </Border>
+                                    </Grid>
+                                </Border>
+                                <Border x:Name="SelectionOutline" Visibility="Collapsed" CornerRadius="10" BorderThickness="3"
+                                        BorderBrush="{StaticResource Accent}" IsHitTestVisible="False"/>
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                </Trigger>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="Card" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Card" Property="Background" Value="#F5DBC5"/>
+                                    <Setter TargetName="Mark" Property="Visibility" Value="Visible"/>
+                                    <Setter TargetName="SelectionOutline" Property="Visibility" Value="Visible"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Background="{StaticResource Surface}">
+        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="3*" MinWidth="664"/>
+                <ColumnDefinition Width="*" MinWidth="224"/>
+            </Grid.ColumnDefinitions>
+            <Grid Margin="14,14,10,14">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <DockPanel Margin="0,0,0,8">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <TextBlock x:Name="MatchCount" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock Text="妮姬图鉴" FontSize="17" FontWeight="SemiBold"/>
+                </DockPanel>
+                <Grid Grid.Row="1" Margin="0,0,0,9">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid>
+                        <TextBox x:Name="CatalogQuery" Height="31" Padding="9,4" VerticalContentAlignment="Center"
+                                 AutomationProperties.Name="搜索姓名、昵称或资料"/>
+                        <TextBlock Text="搜索姓名、昵称或资料" Margin="10,0,0,0" FontSize="12" VerticalAlignment="Center"
+                                   Foreground="{StaticResource Muted}" IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=CatalogQuery}" Value="">
+                                            <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
+                    <Button x:Name="ClearSearch" Grid.Column="1" Content="清除" Margin="4,0,0,0"
+                            Foreground="{StaticResource Accent}" FontSize="12" ToolTip="清空关键词并复位筛选"/>
+                </Grid>
+                <UniformGrid Grid.Row="2" Columns="5" Rows="1" Margin="0,0,0,10">
+                    <ComboBox x:Name="ElementFilter" Tag="属性" AutomationProperties.Name="属性" Style="{StaticResource CatalogFilter}" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="ManufacturerFilter" Tag="企业" AutomationProperties.Name="企业" Style="{StaticResource CatalogFilter}" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="WeaponFilter" Tag="武器" AutomationProperties.Name="武器" Style="{StaticResource CatalogFilter}" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="ProfessionFilter" Tag="职业" AutomationProperties.Name="职业" Style="{StaticResource CatalogFilter}" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="StageFilter" Tag="阶段" AutomationProperties.Name="阶段" Style="{StaticResource CatalogFilter}"/>
+                </UniformGrid>
+                <ScrollViewer Grid.Row="3" x:Name="GalleryScroll" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="妮姬头像列表">
+                    <ItemsControl x:Name="CatalogCards">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><WrapPanel Orientation="Horizontal" ItemWidth="132" ItemHeight="192"/></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <ToggleButton Style="{StaticResource CatalogTile}" Width="120" Height="184" Margin="0,0,12,8"
+                                              ToolTip="{Binding Name}"
+                                              AutomationProperties.Name="{Binding Name}"
+                                              IsChecked="{Binding Row.Selected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                                    <StackPanel>
+                                        <ContentControl Height="132" Content="{Binding}" ContentTemplate="{StaticResource Portrait}"
+                                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="3,4,3,0"/>
+                                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CatalogBadges}" Margin="3,4,0,4"/>
+                                    </StackPanel>
+                                </ToggleButton>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+                <TextBlock Grid.Row="3" x:Name="NoMatches" Text="暂无匹配角色" Visibility="Collapsed"
+                           Foreground="{StaticResource Muted}" VerticalAlignment="Top" Margin="0,6,0,0"/>
+            </Grid>
+            <Border Grid.Column="1" Background="{StaticResource Panel}" Padding="12,14"
+                    BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0">
+                <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <DockPanel Margin="0,0,0,10">
+                        <Button x:Name="ClearSelection" DockPanel.Dock="Right" Content="清空" Style="{StaticResource LinkButton}"/>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="已选妮姬" FontSize="17" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="DraftCount" Margin="6,1,0,0" VerticalAlignment="Center"
+                                       Foreground="{StaticResource Accent}" FontWeight="SemiBold"/>
+                        </StackPanel>
+                    </DockPanel>
+                    <ScrollViewer Grid.Row="1" x:Name="SelectionScroll" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="已选妮姬列表">
+                        <ItemsControl x:Name="SelectedCards">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="{StaticResource ControlFill}" BorderBrush="{StaticResource Line}"
+                                            BorderThickness="1" CornerRadius="6" Margin="0,0,0,7" Padding="5">
+                                        <DockPanel>
+                                            <ContentControl DockPanel.Dock="Left" Width="38" Height="38" Margin="0,0,6,0"
+                                                            Content="{Binding}" ContentTemplate="{StaticResource Portrait}"
+                                                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                                            <Button DockPanel.Dock="Right" x:Name="RemoveRole" Content="×" Tag="{Binding Row}" Width="23"
+                                                    AutomationProperties.Name="{Binding Name, StringFormat='移除{0}'}" Style="{StaticResource LinkButton}"/>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"
+                                                           ToolTip="{Binding Name}" FontWeight="SemiBold" FontSize="12"/>
+                                                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource CatalogBadges}" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                    <TextBlock Grid.Row="1" x:Name="NoSelection" Text="点击左侧头像选择" Foreground="{StaticResource Muted}"
+                               VerticalAlignment="Top" Visibility="Collapsed"/>
+                </Grid>
+            </Border>
+        </Grid>
+        <Border Grid.Row="1" BorderThickness="0,1,0,0" Background="{StaticResource Chrome}"
+                BorderBrush="{StaticResource Line}" Padding="14,10,19,10">
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="CancelSelection" IsCancel="True" Content="取消" Margin="0,0,8,0" Padding="12,7"/>
+                <Button x:Name="ConfirmSelection" IsDefault="True" Content="确认选择" Padding="14,7" Style="{StaticResource PrimaryButton}"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

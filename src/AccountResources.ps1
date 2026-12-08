@@ -1,0 +1,360 @@
+﻿$script:NikkeMaterialNames = [ordered]@{
+    credit = '信用点'
+    battleData = '战斗数据辑'
+    coreDust = '芯尘'
+}
+$script:NikkeBoxNames = [ordered]@{
+    thirtyDay = '30天成长补给箱'
+    challenger = '挑战者成长宝箱'
+    arkSupplyI = '方舟官方补给物资 I'
+    creditBox = '信用点盒'
+    battleDataBox = '战斗数据辑盒'
+    coreDustBox = '芯尘盒'
+    growthSet = '成长套组'
+}
+$script:NikkeTimedBoxes = @('creditBox','battleDataBox','coreDustBox','growthSet')
+$script:NikkeRateDigits = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'resource-digits.json') -Raw -Encoding UTF8 |
+    ConvertFrom-Json
+
+function Get-NikkeResourcePage {
+    param([Drawing.Bitmap]$Image, [string]$Expected)
+    switch ($Expected) {
+        'ResourceLobby' {
+            if ([NikkeCollector.ResourceVision]::HasLobbyUnderline($Image) -and
+                ((Read-NikkeText $Image @(1792,949,114,59) 4 Light) -eq '方舟' -or
+                 (Read-NikkeText $Image @(1792,949,114,59) 4) -eq '方舟') -and
+                ((Read-NikkeText $Image @(1377,1369,95,35) 4) -eq '物品栏' -or
+                 (Read-NikkeText $Image @(1377,1369,95,35) 3 Dark) -eq '物品栏' -or
+                 (Read-NikkeText $Image @(1362,1370,115,32) 4) -eq '物品栏')) {
+                return [pscustomobject]@{ Page = $Expected }
+            }
+        }
+        'Outpost' {
+            $banner = $Image.GetPixel(1551,184)
+            if ($banner.B -gt 155 -and $banner.B - $banner.R -gt 80 -and
+                (Test-NikkeText $Image @(975,164,289,57) '防御前哨基地')) {
+                return [pscustomobject]@{ Page = $Expected }
+            }
+        }
+        'InventoryDetail' {
+            if ($Image.GetPixel(138,110).GetBrightness() -ge 0.53) { return }
+            $closeY = [NikkeCollector.ResourceVision]::FindItemClose($Image)
+            if ($closeY) { return [pscustomobject]@{ Page = $Expected; CloseY = $closeY } }
+        }
+        default {
+            $active = foreach ($tab in @(
+                @{ Name = 'Consumables'; X = 950 },
+                @{ Name = 'Materials'; X = 1080 },
+                @{ Name = 'EquipmentTab'; X = 1216 },
+                @{ Name = 'CollectionTab'; X = 1350 }
+            )) {
+                $pixel = $Image.GetPixel($tab.X, 231)
+                if ($pixel.R -lt 95 -and $pixel.G -gt 120 -and $pixel.B -gt 155) { $tab.Name }
+            }
+            if (@($active).Count -eq 1 -and ($Expected -eq 'Inventory' -or $active -eq $Expected) -and
+                ((Read-NikkeText $Image @(0,28,140,48) 3) -eq '物品栏' -or
+                 (Read-NikkeText $Image @(0,28,140,48) 4) -eq '物品栏')) {
+                if ($active -in @('Consumables','Materials')) {
+                    $caption = if ($active -eq 'Consumables') { '消耗' } else { '材料' }
+                    $area = @(932,184,63,25)
+                    if ((Read-NikkeText $Image $area 4) -notlike "*$caption*" -and
+                        (Read-NikkeText $Image $area 4 Dark) -notlike "*$caption*") { return }
+                }
+                return [pscustomobject]@{ Page = $Expected; Tab = $active }
+            }
+        }
+    }
+}
+
+function Read-NikkeInventoryDetail {
+    param($Detail, [switch]$RequireResource, [switch]$Materials)
+    $area = @(1028,($Detail.CloseY + 224),504,88)
+    $candidate = $null
+    $arkSupplyCandidate = $null
+    $arkSupplyTitlePattern = '^方舟官方补给物资[丨Il1|]$'
+    foreach ($spec in @(@(4,'Original'),@(3,'Original'),@(3,'SoftDark'),@(4,'SoftDark'),@(5,'Original'))) {
+        $text = Read-NikkeText $Detail.Frame.Image $area $spec[0] $spec[1]
+        if ($text -notmatch '^(?<name>[^:]{2,36}?(?::[^:]{1,4})?)持有数:?(?<quantity>\d[\d,]{0,14})$') { continue }
+        $quantity = [long]($Matches.quantity -replace ',', '')
+        $name = $Matches.name -creplace '^30夭(?=成长补给箱$)', '30天'
+        $name = $name -creplace $arkSupplyTitlePattern, '方舟官方补给物资I'
+        $name = $name -creplace '^成长套组:[丨Il]H$', '成长套组:1H'
+        $candidate = [pscustomobject]@{ Name = $name; Quantity = $quantity }
+        if (-not $RequireResource -or (Get-NikkeResourceKind $name -Materials:$Materials)) { return $candidate }
+        if (-not $Materials -and $name -cmatch '^方舟官方补给物资[《》]?$') { $arkSupplyCandidate = $candidate }
+    }
+    if ($arkSupplyCandidate) {
+        # 整块识别会把末尾的 I 读成书名号，去掉持有数所在行再确认品名。
+        $titleArea = @($area[0],$area[1],$area[2],43)
+        foreach ($scale in 3,4,5) {
+            if ((Read-NikkeText $Detail.Frame.Image $titleArea $scale) -cmatch $arkSupplyTitlePattern) {
+                $arkSupplyCandidate.Name = '方舟官方补给物资I'
+                return $arkSupplyCandidate
+            }
+        }
+    }
+    if ($candidate) { return $candidate }
+    throw "无法确认物品名称或持有数（$text）。"
+}
+
+function Get-NikkeResourceKind {
+    param([string]$Name, [switch]$Materials)
+    if ($Materials) {
+        foreach ($entry in $script:NikkeMaterialNames.GetEnumerator()) {
+            if ($Name -ceq $entry.Value) { return $entry.Key }
+        }
+        return
+    }
+    if ($Name -cmatch '^成长套组[:：]?[1-9]\d?[Hh]$') { return 'growthSet' }
+    foreach ($entry in $script:NikkeBoxNames.GetEnumerator()) {
+        if ($Name -ceq ($entry.Value -replace '\s+', '')) { return $entry.Key }
+    }
+}
+
+function Read-NikkeBoxHours {
+    param([Drawing.Bitmap]$Image, [int[]]$Area, [switch]$Optional, [switch]$KnownBox)
+    $partial = [Collections.Generic.List[int]]::new()
+    $variants = @(@(4,'Original'),@(3,'Original'),@(5,'Original'))
+    if ($KnownBox) { $variants += @(@(4,'Dark'),@(3,'Dark'),@(5,'Dark'),@(2,'Dark')) }
+    foreach ($spec in $variants) {
+        $text = Read-NikkeText $Image $Area $spec[0] $spec[1]
+        if ($text -match '^(?<hours>[1-9]\d?)小时$') { return [int]$Matches.hours }
+        if ($KnownBox -and $text -match '^(?<hours>[1-9]\d?)(?:小(?:的)?|刂[明叨谢]?)$') {
+            $partial.Add([int]$Matches.hours)
+        }
+    }
+    $values = @($partial | Select-Object -Unique)
+    if ($partial.Count -ge 2 -and $values.Count -eq 1) { return $values[0] }
+    if (-not $Optional) { throw "无法确认资源盒小时数（$text）。" }
+}
+
+function Read-NikkeSynchronizerLevel {
+    param([Drawing.Bitmap]$Image)
+    # The level is gold while the LV prefix and /200 suffix use white.
+    $area = [Drawing.Rectangle]::new(2167,320,124,47)
+    $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image, $area, 'Gold', 90) |
+        Where-Object { $_.Bounds.Height -ge 13 })
+    if ($digits.Count -notin 1..5) { throw '无法定位首位妮姬等级栏的金色数字。' }
+    $left = $digits[0].Bounds.X - 5
+    $top = ($digits.Bounds.Y | Measure-Object -Minimum).Minimum - 4
+    $right = $digits[-1].Bounds.Right + 4
+    $bottom = ($digits.Bounds.Bottom | Measure-Object -Maximum).Maximum + 5
+    $label = @($left,$top,($right - $left),($bottom - $top))
+    $reads = foreach ($spec in @(@(4,'Original'),@(4,'Dark'),@(3,'Original'),@(5,'Original'),@(3,'SoftDark'))) {
+        $text = Read-NikkeText $Image $label $spec[0] $spec[1]
+        if ($text.Length -eq $digits.Count -and $text -match '^[1-9]\d*$') { [int]$text }
+    }
+    $ranks = @($reads | Group-Object | Sort-Object Count -Descending)
+    if ($ranks.Count -and $ranks[0].Count -ge 2 -and
+        ($ranks.Count -eq 1 -or $ranks[0].Count -gt $ranks[1].Count)) { return [int]$ranks[0].Name }
+    throw "无法确认首位妮姬的同步器等级（$($reads -join ' / ')）。"
+}
+
+function Read-NikkeOutpostRates {
+    param([Drawing.Bitmap]$Image)
+    $rates = [ordered]@{}
+    foreach ($entry in @(
+        @{ Key = 'credit'; Ink = 'Gold'; Area = @(1377,646,46,29) },
+        @{ Key = 'battleData'; Ink = 'Blue'; Area = @(1514,646,50,29) },
+        @{ Key = 'coreDust'; Ink = 'Red'; Area = @(1514,709,53,29) }
+    )) {
+        $area = [Drawing.Rectangle]::new($entry.Area[0], $entry.Area[1], $entry.Area[2], $entry.Area[3])
+        $reads = foreach ($strength in 80,86,92) {
+            $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image, $area, $entry.Ink, $strength) |
+                Where-Object { $_.Bounds.Height -ge 11 })
+            if (-not $digits.Count) { continue }
+            try {
+                -join ($digits | ForEach-Object { Read-NikkeGlyph $_ $script:NikkeRateDigits })
+            }
+            catch {}
+        }
+        $ranks = @($reads | Group-Object | Sort-Object Count -Descending)
+        if (-not $ranks.Count -or $ranks[0].Count -lt 2) {
+            throw "无法确认前哨基地的 $($script:NikkeMaterialNames[$entry.Key]) 产出（$($reads -join ' / ')）。"
+        }
+        $rates[$entry.Key] = [long]$ranks[0].Name
+    }
+    return $rates
+}
+
+function Open-NikkeInventoryCard {
+    param($Inventory, [Drawing.Rectangle]$Card, [Threading.CancellationToken]$Cancellation)
+    Move-NikkePage $Inventory @(($Card.X + 52),($Card.Y + 50)) 'InventoryDetail' $Cancellation
+}
+
+function Close-NikkeInventoryCard {
+    param($Detail, [string]$Tab, [Threading.CancellationToken]$Cancellation)
+    Move-NikkePage $Detail @(1595,$Detail.CloseY) $Tab $Cancellation
+}
+
+function Get-NikkeInventoryProfiles {
+    $data = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'resource-icons.json') -Raw -Encoding UTF8 |
+        ConvertFrom-Json
+    $profiles = @{}
+    foreach ($tab in $data.PSObject.Properties) {
+        $profiles[$tab.Name] = @(
+            foreach ($item in $tab.Value.PSObject.Properties) {
+                foreach ($sample in $item.Value) {
+                    [pscustomobject]@{ Kind = $item.Name; Pixels = [Convert]::FromBase64String($sample) }
+                }
+            }
+        )
+    }
+    return $profiles
+}
+
+function Find-NikkeInventoryKind {
+    param([byte[]]$Signature, [object[]]$Profiles)
+    $bestDistance = 0.08
+    $best = $null
+    foreach ($profile in $Profiles) {
+        $distance = [NikkeCollector.ResourceVision]::IconDistance($Signature, $profile.Pixels)
+        if ($distance -lt $bestDistance) {
+            $bestDistance = $distance
+            $best = $profile.Kind
+        }
+    }
+    return $best
+}
+
+function Test-NikkeInventoryRowsOverlap {
+    param([object[]]$Previous, [object[]]$Current)
+    foreach ($before in $Previous) {
+        foreach ($after in $Current) {
+            if ([NikkeCollector.ResourceVision]::IconDistance($before, $after) -lt 0.04) { return $true }
+        }
+    }
+    return $false
+}
+
+function Read-NikkeInventoryTab {
+    param($Page, [object[]]$Profiles, [Threading.CancellationToken]$Cancellation)
+    $tab = $Page.Page
+    $window = $Page.Frame.Window
+    $isMaterials = $tab -eq 'Materials'
+    $items = [ordered]@{}
+    $previousRows = @()
+    $views = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $current = $null
+    try {
+        [NikkeCollector.Desktop]::Scroll($Page.Frame, 2200, 725, 40)
+        for ($pass = 0; $pass -lt 100; $pass++) {
+            Assert-NikkeRunning $Cancellation
+            Start-Sleep -Milliseconds 800
+            $current = Wait-NikkePage $window $tab $Cancellation
+            $image = $current.Frame.Image
+            $tiles = @([NikkeCollector.ResourceVision]::InventoryCards($image) | ForEach-Object {
+                [pscustomobject]@{ Card = $_; Signature = [NikkeCollector.ResourceVision]::DescribeIcon($image, $_) }
+            })
+            if (-not $tiles.Count) {
+                if ($pass -eq 0) { return $items }
+                throw '滚动物品栏后无法确认物品卡片。'
+            }
+            $rows = @($tiles | Where-Object { $_.Card.X -eq 132 } | ForEach-Object { ,$_.Signature })
+            if ($previousRows.Count -and -not (Test-NikkeInventoryRowsOverlap $previousRows $rows)) {
+                throw '滚动物品栏后没有确认相邻列表的重叠项。'
+            }
+            $viewKey = ($rows | ForEach-Object { [Convert]::ToBase64String($_) }) -join '.'
+            if (-not $views.Add($viewKey)) { return $items }
+            $previousRows = $rows
+            $candidates = @(
+                foreach ($tile in $tiles) {
+                    Assert-NikkeRunning $Cancellation
+                    $card = $tile.Card
+                    $kind = Find-NikkeInventoryKind $tile.Signature $Profiles
+                    $hours = $null
+                    if (-not $isMaterials -and (-not $kind -or $kind -in $script:NikkeTimedBoxes)) {
+                        $hours = Read-NikkeBoxHours $image @(($card.X + 32),($card.Y + 12),63,23) -Optional -KnownBox:([bool]$kind)
+                    }
+                    if ($kind -or $hours) { [pscustomobject]@{ Card = $card; Kind = $kind; Hours = $hours } }
+                }
+            )
+            foreach ($candidate in $candidates) {
+                $detail = Open-NikkeInventoryCard $current $candidate.Card $Cancellation
+                try {
+                    $record = Read-NikkeInventoryDetail $detail -RequireResource -Materials:$isMaterials
+                    $kind = Get-NikkeResourceKind $record.Name -Materials:$isMaterials
+                    if (-not $kind -and $candidate.Kind) {
+                        throw "相近的资源图标未能通过详情确认（$($record.Name)）。"
+                    }
+                    if ($kind) {
+                        $hours = $candidate.Hours
+                        if ($kind -eq 'growthSet') {
+                            $hours = [int]([regex]::Match($record.Name, '(?i)\d+(?=H$)').Value)
+                        }
+                        elseif ($kind -in $script:NikkeTimedBoxes -and -not $hours) {
+                            $hours = Read-NikkeBoxHours $detail.Frame.Image @(1263,($detail.CloseY + 83),68,29) -KnownBox
+                        }
+                        $key = "$kind/$hours"
+                        $name = if ($isMaterials) { $script:NikkeMaterialNames[$kind] } else { $script:NikkeBoxNames[$kind] }
+                        if ($items.Contains($key) -and $items[$key].quantity -ne $record.Quantity) {
+                            throw "$name 的两个相同规格库存读数不一致。"
+                        }
+                        $items[$key] = [pscustomobject]@{ kind = $kind; name = $name; hours = $hours; quantity = $record.Quantity }
+                    }
+                    $next = Close-NikkeInventoryCard $detail $tab $Cancellation
+                    $current.Frame.Dispose()
+                    $current = $next
+                }
+                finally { $detail.Frame.Dispose() }
+            }
+            if (($isMaterials -and $items.Count -eq $script:NikkeMaterialNames.Count) -or $tiles[-1].Card.Y -lt 1040) {
+                return $items
+            }
+            [NikkeCollector.Desktop]::Scroll($current.Frame, 2200, 725, -1)
+            $current.Frame.Dispose()
+            $current = $null
+        }
+        throw '物品栏滚动遍历没有到达末尾。'
+    }
+    finally { if ($current) { $current.Frame.Dispose() } }
+}
+
+function Move-NikkeAccountPage {
+    param($Page, [int[]]$Point, [string]$Destination, [Threading.CancellationToken]$Cancellation)
+    $next = Move-NikkePage $Page $Point $Destination $Cancellation
+    $Page.Frame.Dispose()
+    return $next
+}
+
+function Invoke-NikkeAccountCapture {
+    param([Threading.CancellationToken]$Cancellation, [scriptblock]$OnProgress)
+    $profiles = Get-NikkeInventoryProfiles
+    $window = Wait-NikkeForegroundGame $Cancellation
+    & $OnProgress '已识别前台 NIKKE，正在打开防御前哨基地'
+    $page = Wait-NikkePage $window 'ResourceLobby' $Cancellation
+    try {
+        $page = Move-NikkeAccountPage $page @(715,1196) 'Outpost' $Cancellation
+        $outpost = Read-NikkeOutpostRates $page.Frame.Image
+        $page = Move-NikkeAccountPage $page @(1602,176) 'ResourceLobby' $Cancellation
+
+        & $OnProgress '正在读取物品栏的消耗和材料'
+        $page = Move-NikkeAccountPage $page @(1424,1328) 'Inventory' $Cancellation
+        if ($page.Tab -eq 'Consumables') { $page.Page = 'Consumables' }
+        else { $page = Move-NikkeAccountPage $page @(973,255) 'Consumables' $Cancellation }
+        $boxes = Read-NikkeInventoryTab $page $profiles.Consumables $Cancellation
+        $page = Move-NikkeAccountPage $page @(1104,255) 'Materials' $Cancellation
+        $materials = Read-NikkeInventoryTab $page $profiles.Materials $Cancellation
+        $page = Move-NikkeAccountPage $page @(1280,1328) 'ResourceLobby' $Cancellation
+
+        & $OnProgress '正在读取妮姬列表首位角色的同步器等级'
+        $page = Move-NikkeAccountPage $page @(995,1323) 'List' $Cancellation
+        if ($page.SearchOpen) { $page = Move-NikkeAccountPage $page @(939,292) 'PlainList' $Cancellation }
+        Start-Sleep -Milliseconds 2000
+        $page = Move-NikkeAccountPage $page @(185,536) 'Equipment' $Cancellation
+        $level = Read-NikkeSynchronizerLevel $page.Frame.Image
+        $page = Move-NikkeAccountPage $page @(220,1355) 'ResourceLobby' $Cancellation
+        Assert-NikkeRunning $Cancellation
+        return [pscustomobject]@{
+            synchronizerLevel = $level
+            outpost = $outpost
+            materials = [pscustomobject]@{
+                credit = $materials['credit/'].quantity
+                battleData = $materials['battleData/'].quantity
+                coreDust = $materials['coreDust/'].quantity
+            }
+            consumables = @($boxes.Values | Sort-Object kind, hours)
+        }
+    }
+    finally { $page.Frame.Dispose() }
+}

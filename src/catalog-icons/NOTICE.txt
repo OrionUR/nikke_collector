@@ -1,0 +1,4 @@
+Metadata PNGs from NIKKE Photos, via its NIKKE Workshop artwork source.
+https://github.com/Kurumi-cn/nikke-photos/tree/main/app/public/ui-assets/nikke/metadata/native
+These standalone icon files are unmodified and retain the upstream GPL-3.0-or-later notice.
+See COPYING for the terms accompanying the icons.

@@ -1,0 +1,249 @@
+{
+  "protocolVersion": 1,
+  "dictionaryVersion": 1,
+  "vectors": [
+    {
+      "name": "raw-full-favorite-level-2",
+      "code": "NK1.AAEAAQGhqjI9HoUAAYcoeRjUKQ",
+      "expected": {
+        "dictionaryVersion": 1,
+        "baseRevision": 0,
+        "mode": "full",
+        "compression": "none",
+        "records": [
+          {
+            "characterId": "000b12b9-e06c-4976-9340-59cb2a7c90ee",
+            "stars": 10,
+            "skills": [
+              1,
+              10,
+              10
+            ],
+            "collection": {
+              "type": "favorite",
+              "level": 2
+            },
+            "equipment": [
+              {
+                "level": 5,
+                "affixes": [
+                  {
+                    "type": "优越代码",
+                    "tier": 1,
+                    "percent": "9.54"
+                  },
+                  null,
+                  {
+                    "type": "暴击伤害",
+                    "tier": 15,
+                    "percent": "20.36"
+                  }
+                ]
+              },
+              null,
+              {
+                "level": 0,
+                "affixes": [
+                  null,
+                  {
+                    "type": "攻击力",
+                    "tier": 10,
+                    "percent": "11.11"
+                  },
+                  null
+                ]
+              },
+              null
+            ]
+          }
+        ],
+        "acknowledgment": "NK1-ACK 1 29d41879"
+      }
+    },
+    {
+      "name": "raw-delta-favorite-level-3",
+      "code": "NK1.AgEBAQGhqjM9HoUAAYco83BukA",
+      "expected": {
+        "dictionaryVersion": 1,
+        "baseRevision": 1,
+        "mode": "delta",
+        "compression": "none",
+        "records": [
+          {
+            "characterId": "000b12b9-e06c-4976-9340-59cb2a7c90ee",
+            "stars": 10,
+            "skills": [
+              1,
+              10,
+              10
+            ],
+            "collection": {
+              "type": "favorite",
+              "level": 3
+            },
+            "equipment": [
+              {
+                "level": 5,
+                "affixes": [
+                  {
+                    "type": "优越代码",
+                    "tier": 1,
+                    "percent": "9.54"
+                  },
+                  null,
+                  {
+                    "type": "暴击伤害",
+                    "tier": 15,
+                    "percent": "20.36"
+                  }
+                ]
+              },
+              null,
+              {
+                "level": 0,
+                "affixes": [
+                  null,
+                  {
+                    "type": "攻击力",
+                    "tier": 10,
+                    "percent": "11.11"
+                  },
+                  null
+                ]
+              },
+              null
+            ]
+          }
+        ],
+        "acknowledgment": "NK1-ACK 2 906e70f3"
+      }
+    },
+    {
+      "name": "deflate-full-collection-variants",
+      "code": "NK1.AQEAY2ZijGL4wS_PoMzMGCUAZrAwRumDGQAaxpOo",
+      "expected": {
+        "dictionaryVersion": 1,
+        "baseRevision": 0,
+        "mode": "full",
+        "compression": "deflate",
+        "records": [
+          {
+            "characterId": "00e4e71f-09b3-4aff-8412-0f20a342fc26",
+            "stars": 0,
+            "skills": [
+              1,
+              5,
+              10
+            ],
+            "collection": null,
+            "equipment": [
+              {
+                "level": 0,
+                "affixes": [
+                  {
+                    "type": "攻击力",
+                    "tier": 1,
+                    "percent": "4.77"
+                  },
+                  null,
+                  {
+                    "type": "攻击力",
+                    "tier": 5,
+                    "percent": "7.59"
+                  }
+                ]
+              },
+              null,
+              null,
+              null
+            ]
+          },
+          {
+            "characterId": "03a4266d-ea9a-42e5-9f12-acba7985d5b0",
+            "stars": 0,
+            "skills": [
+              1,
+              5,
+              10
+            ],
+            "collection": {
+              "type": "R",
+              "level": 0
+            },
+            "equipment": [
+              {
+                "level": 0,
+                "affixes": [
+                  {
+                    "type": "攻击力",
+                    "tier": 1,
+                    "percent": "4.77"
+                  },
+                  null,
+                  {
+                    "type": "攻击力",
+                    "tier": 5,
+                    "percent": "7.59"
+                  }
+                ]
+              },
+              null,
+              null,
+              null
+            ]
+          },
+          {
+            "characterId": "03c160b6-d7fa-4ab0-bd2e-65e410ab88b8",
+            "stars": 0,
+            "skills": [
+              1,
+              5,
+              10
+            ],
+            "collection": {
+              "type": "SR",
+              "level": 15
+            },
+            "equipment": [
+              {
+                "level": 0,
+                "affixes": [
+                  {
+                    "type": "攻击力",
+                    "tier": 1,
+                    "percent": "4.77"
+                  },
+                  null,
+                  {
+                    "type": "攻击力",
+                    "tier": 5,
+                    "percent": "7.59"
+                  }
+                ]
+              },
+              null,
+              null,
+              null
+            ]
+          }
+        ],
+        "acknowledgment": "NK1-ACK 1 a893c61a"
+      }
+    },
+    {
+      "name": "reject-checksum",
+      "code": "NK1.AAEAAQGhqjI9HoUAAYcoeRjUKA",
+      "expectedRejection": "checksum mismatch"
+    },
+    {
+      "name": "reject-favorite-level-4",
+      "code": "NK1.AAEAAQGhqjQ9HoUAAYco_hG77w",
+      "expectedRejection": "invalid collection type or level"
+    },
+    {
+      "name": "reject-missing-dictionary",
+      "code": "NK1.AAIAAQGhqjI9HoUAAYcooj21VQ",
+      "expectedRejection": "dictionary version unavailable"
+    }
+  ]
+}

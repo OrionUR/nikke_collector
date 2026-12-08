@@ -1,0 +1,280 @@
+﻿function Test-NikkeSearchReading {
+    param($Reading, [string]$Expected, [int]$Left, [int]$Right, [int]$Scale)
+    if ((Get-NikkeNameKey $Reading.Text) -cne $Expected) { return $false }
+
+    # An OCR result may omit a leading or trailing glyph and still spell another name.
+    $leftEdge = $Left * $Scale
+    $rightEdge = $Right * $Scale
+    $readLeft = $rightEdge
+    $readRight = $leftEdge
+    foreach ($line in $Reading.Lines) {
+        foreach ($word in $line.Words) {
+            $box = $word.BoundingRect
+            $end = $box.X + $box.Width
+            if ($end -gt ($leftEdge + $Scale) -and $box.X -lt ($rightEdge - $Scale)) {
+                $readLeft = [Math]::Min($readLeft, $box.X)
+                $readRight = [Math]::Max($readRight, $end)
+            }
+        }
+    }
+    return $readRight -gt $readLeft -and
+        $readLeft -le ($leftEdge + 7 * $Scale) -and $readRight -ge ($rightEdge - 7 * $Scale)
+}
+
+function Test-NikkeSearchText {
+    param([System.Drawing.Bitmap]$Image, [string]$Text)
+    $key = Get-NikkeNameKey $Text
+    $query = [NikkeCollector.Raster]::GetSearchTextBounds($Image)
+    if ($query.IsEmpty) { return $false }
+    $area = @(994,393,440,50)
+    $left = $query.Left - $area[0]
+    $right = $query.Right - $area[0]
+    foreach ($scale in 2,1,3) {
+        $reading = Read-NikkeOcr $Image $area $scale
+        if (Test-NikkeSearchReading $reading $key $left $right $scale) { return $true }
+    }
+    if (Test-NikkeSearchReading (Read-NikkeOcr $Image $area 2 SoftDark) $key $left $right 2) { return $true }
+
+    $padding = 8
+    $area = @(($query.Left - $padding),395,($query.Width + 2 * $padding),49)
+    $reading = Read-NikkeOcr $Image $area 2 SoftDark
+    if (Test-NikkeSearchReading $reading $key $padding ($query.Width + $padding) 2) { return $true }
+
+    # Add context around the full visible query so OCR can read even isolated or mixed-script names.
+    $latin = $key -match '^[A-Z0-9]+$'
+    $label = [Drawing.Rectangle]::Empty
+    $line = [NikkeCollector.Raster]::AddSearchTextContext($Image, $query, $latin, [ref]$label)
+    try {
+        $area = @(0,0,$line.Width,$line.Height)
+        $expected = if ($latin) { 'CODE' + $key + 'END' } else { '角色' + $key + '资料' }
+        foreach ($ink in 'Dark','SoftDark','Original') {
+            foreach ($scale in 2,3) {
+                $reading = Read-NikkeOcr $line $area $scale $ink
+                if (Test-NikkeSearchReading $reading $expected $label.Left $label.Right $scale) { return $true }
+            }
+        }
+        return $false
+    }
+    finally { $line.Dispose() }
+}
+
+function Wait-NikkeSearchText {
+    param([IntPtr]$Window, [string]$Text, [Threading.CancellationToken]$Cancellation, [double]$Seconds)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $search = Wait-NikkePage $Window 'Search' $Cancellation -Quick
+        if ($search) {
+            $matched = $false
+            try {
+                $matched = Test-NikkeSearchText $search.Frame.Image $Text
+                if ($matched) { return $search }
+            }
+            finally { if (-not $matched) { $search.Frame.Dispose() } }
+        }
+        Start-Sleep -Milliseconds 140
+    } while ($watch.Elapsed.TotalSeconds -lt $Seconds)
+}
+
+function Save-NikkeSearchFailure {
+    param([IntPtr]$Window, [string]$Page)
+    if (-not $script:NikkeCaptureDiagnostics) { return }
+    try { $frame = [NikkeCollector.Desktop]::Capture($Window) }
+    catch { return }
+    try { Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $frame $Page -Failure }
+    finally { $frame.Dispose() }
+}
+
+function Submit-NikkeSearch {
+    param([IntPtr]$Window, [string]$Query, [Threading.CancellationToken]$Cancellation)
+    $hint = '搜索妮姬的名字'
+    $typed = $null
+    $waitAfterClear = $false
+    for ($attempt = 0; $attempt -lt 3 -and -not $typed; $attempt++) {
+        $search = Wait-NikkePage $Window 'Search' $Cancellation
+        try {
+            if (Test-NikkeSearchText $search.Frame.Image $Query) {
+                $typed = $search
+                $search = $null
+                break
+            }
+            if (-not (Test-NikkeSearchText $search.Frame.Image $hint)) {
+                Assert-NikkeRunning $Cancellation
+                [NikkeCollector.Desktop]::Click($search.Frame, 1458, 418)
+                $waitAfterClear = $true
+            }
+        }
+        finally { if ($search) { $search.Frame.Dispose() } }
+
+        $empty = Wait-NikkeSearchText $Window $hint $Cancellation 4
+        if (-not $empty) { continue }
+        if ($waitAfterClear) {
+            $empty.Frame.Dispose()
+            $settling = [Diagnostics.Stopwatch]::StartNew()
+            while ($settling.ElapsedMilliseconds -lt 2000) {
+                Assert-NikkeRunning $Cancellation
+                if ($Cancellation.WaitHandle.WaitOne(50)) { break }
+            }
+            Assert-NikkeRunning $Cancellation
+            $waitAfterClear = $false
+            $empty = Wait-NikkeSearchText $Window $hint $Cancellation 4
+            if (-not $empty) { continue }
+        }
+        try {
+            Assert-NikkeRunning $Cancellation
+            [NikkeCollector.Desktop]::Click($empty.Frame, 1210, 418)
+            Start-Sleep -Milliseconds 230
+            Assert-NikkeRunning $Cancellation
+            [NikkeCollector.Desktop]::TypeText($empty.Frame, $Query)
+        }
+        finally { $empty.Frame.Dispose() }
+        # The placeholder can reappear before a roster reload accepts input.
+        $typed = Wait-NikkeSearchText $Window $Query $Cancellation 1.8
+    }
+    if (-not $typed) {
+        Save-NikkeSearchFailure $Window 'SearchInputTimeout'
+        throw [FormatException]::new("未能确认搜索框已输入「$Query」。")
+    }
+    try {
+        Assert-NikkeRunning $Cancellation
+        [NikkeCollector.Desktop]::Click($typed.Frame, 1527, 418)
+        if ($script:NikkeCaptureDiagnostics) { Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $typed.Frame 'SearchQuery' }
+    }
+    finally { $typed.Frame.Dispose() }
+    Start-Sleep -Milliseconds 750
+}
+
+function Find-NikkeSearchHits {
+    param([IntPtr]$Window, [string]$Query, [Threading.CancellationToken]$Cancellation)
+    Submit-NikkeSearch $Window $Query $Cancellation
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $result = Wait-NikkePage $Window 'Search' $Cancellation -Quick
+        if ($result) {
+            $accepted = $false
+            try {
+                if (Test-NikkeSearchText $result.Frame.Image $Query) {
+                    $cards = @(for ($row = 0; $row -lt 2; $row++) {
+                        for ($column = 0; $column -lt 12; $column++) {
+                            $x = [int](198.2 * $column)
+                            $y = 338 * $row
+                            if ([NikkeCollector.Raster]::HasRosterCard($result.Frame.Image, (111 + $x), (522 + $y))) {
+                                [pscustomobject]@{ X = 185 + $x; Y = 610 + $y }
+                            }
+                        }
+                    })
+                    if ($cards.Count -or (Test-NikkeText $result.Frame.Image @(1184,750,146,45) '暂无内容') -or
+                        (Test-NikkeText $result.Frame.Image @(1167,825,227,33) '没有可查看的妮姬。')) {
+                        $result | Add-Member -NotePropertyName Cards -NotePropertyValue $cards
+                        $more = [NikkeCollector.Raster]::HasRosterCard($result.Frame.Image, 111, 1198)
+                        $result | Add-Member -NotePropertyName MoreCards -NotePropertyValue $more
+                        if ($script:NikkeCaptureDiagnostics) { Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $result.Frame 'SearchResult' }
+                        $accepted = $true
+                        return $result
+                    }
+                }
+            }
+            finally { if (-not $accepted) { $result.Frame.Dispose() } }
+        }
+        Start-Sleep -Milliseconds 150
+    } while ($watch.Elapsed.TotalSeconds -lt 5)
+    Save-NikkeSearchFailure $Window 'SearchResultTimeout'
+    throw [FormatException]::new("搜索「$Query」后无法确认游戏中的结果列表。")
+}
+
+function Invoke-NikkeSelectedNavigation {
+    param(
+        [string[]]$Names,
+        [Threading.CancellationToken]$Cancellation,
+        [scriptblock]$OnRole,
+        [scriptblock]$OnSkip,
+        [scriptblock]$OnProgress
+    )
+    $list = Open-NikkeRoster $Cancellation $OnProgress
+    $window = $list.Frame.Window
+    try {
+        foreach ($x in 996,1084,1172,1266,1340) {
+            if (Test-NikkeListToggle $list.Frame.Image $x) {
+                [NikkeCollector.Desktop]::Click($list.Frame, $x, 286)
+                Start-Sleep -Milliseconds 300
+                $updated = Wait-NikkePage $window 'List' $Cancellation
+                $list.Frame.Dispose()
+                $list = $updated
+                if (Test-NikkeListToggle $list.Frame.Image $x) { throw '无法清除妮姬列表的额外筛选。' }
+            }
+        }
+        if (-not $list.SearchOpen) {
+            $search = Move-NikkePage $list @(939,292) 'Search' $Cancellation
+            $search.Frame.Dispose()
+        }
+    }
+    finally { $list.Frame.Dispose() }
+
+    for ($index = 0; $index -lt $Names.Count; $index++) {
+        $name = $Names[$index]
+        & $OnProgress $index "正在搜索 $name"
+        try { $result = Find-NikkeSearchHits $window $name $Cancellation }
+        catch [FormatException] {
+            & $OnSkip $name 'unconfirmed' $_.Exception.Message
+            & $OnProgress ($index + 1) "已处理 $($index + 1) / $($Names.Count) 名"
+            continue
+        }
+        try {
+            $collected = $false
+            $uncertain = $result.MoreCards
+            for ($cardIndex = 0; $cardIndex -lt $result.Cards.Count; $cardIndex++) {
+                $card = $result.Cards[$cardIndex]
+                if ($cardIndex -gt 0) {
+                    # Another card can only be used after the filtered list has settled again.
+                    Start-Sleep -Milliseconds 450
+                    $current = Wait-NikkePage $window 'Search' $Cancellation
+                    try {
+                        if (-not (Test-NikkeSearchText $current.Frame.Image $name)) {
+                            $uncertain = $true
+                            break
+                        }
+                    }
+                    finally { $current.Frame.Dispose() }
+                }
+                $detail = Move-NikkePage $result @($card.X,$card.Y) 'Equipment' $Cancellation
+                $ownedFrames = [Collections.Generic.List[NikkeCollector.WindowFrame]]::new()
+                $ownedFrames.Add($detail.Frame)
+                try {
+                    $observed = $null
+                    try {
+                        $query = if ($result.Cards.Count -eq 1 -and -not $result.MoreCards) { $name } else { '' }
+                        $observed = Read-NikkeRoleName ([pscustomobject]@{ Detail = $detail }) $Cancellation -VerifySelection -VerifiedQuery $query
+                    }
+                    catch [FormatException] {
+                        $uncertain = $true
+                    }
+                    if ($observed -and (Get-NikkeNameKey $observed) -ceq (Get-NikkeNameKey $name)) {
+                        & $OnProgress $index "正在采集 $name"
+                        $detail = Invoke-NikkeRolePages $detail ($index + 1) $Cancellation $ownedFrames $OnRole -SelectedName $name
+                        $collected = $true
+                    }
+                    $returned = Move-NikkePage $detail @(102,1358) 'Search' $Cancellation
+                    $returned.Frame.Dispose()
+                }
+                finally { foreach ($frame in $ownedFrames) { $frame.Dispose() } }
+                if ($collected) { break }
+            }
+            if (-not $collected) {
+                if ($uncertain) { & $OnSkip $name 'unconfirmed' '搜索有结果，角色身份未能确认。' }
+                else { & $OnSkip $name 'not_in_roster' '已拥有列表中未找到该角色名称。' }
+            }
+        }
+        finally { $result.Frame.Dispose() }
+        & $OnProgress ($index + 1) "已处理 $($index + 1) / $($Names.Count) 名"
+    }
+
+    $search = Wait-NikkePage $window 'Search' $Cancellation
+    try {
+        $plainList = Move-NikkePage $search @(939,292) 'PlainList' $Cancellation
+        try {
+            $lobby = Move-NikkePage $plainList @(1280,1323) 'Lobby' $Cancellation
+            $lobby.Frame.Dispose()
+        }
+        finally { $plainList.Frame.Dispose() }
+    }
+    finally { $search.Frame.Dispose() }
+}

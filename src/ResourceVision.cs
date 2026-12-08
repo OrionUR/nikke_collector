@@ -1,0 +1,207 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+
+namespace NikkeCollector
+{
+    public enum ResourceInk
+    {
+        Gold, Blue, Red, Green
+    }
+
+    public static class ResourceVision
+    {
+        private const int FirstCardX = 132;
+        private const int CardSpacing = 129;
+        private const int CardSize = 104;
+        private const int GridTop = 320;
+        private const int GridBottom = 1244;
+        private const int ItemCloseX = 1595;
+
+        public static bool HasLobbyUnderline(Bitmap image)
+        {
+            Rectangle area = new Rectangle(1227, 1265, 103, 12);
+            byte[] pixels = Raster.ReadPixels(image, area);
+            int[] bright = new int[area.Height];
+            for (int y = 0; y < area.Height; y++)
+                for (int x = 0; x < area.Width; x++)
+                    if (Gray(pixels, area.Width, x, y) >= 185)
+                        bright[y]++;
+            if (bright[0] > 44 || bright[11] > 44)
+                return false;
+            for (int y = 4; y <= 8; y++)
+                if (bright[y] >= 84)
+                    return true;
+            return false;
+        }
+
+        public static Rectangle[] InventoryCards(Bitmap image)
+        {
+            Rectangle grid = new Rectangle(0, GridTop - 5, image.Width, GridBottom - GridTop + 10);
+            byte[] pixels = Raster.ReadPixels(image, grid);
+            List<Rectangle> cards = new List<Rectangle>();
+            for (int y = GridTop; y <= GridBottom - CardSize; y++)
+            {
+                if (!IsCardTop(pixels, grid, FirstCardX, y))
+                    continue;
+
+                // The dark rim can occupy two rows after rescaling. Keep the darker one.
+                if (CardRim(pixels, grid, FirstCardX, y + 1) < CardRim(pixels, grid, FirstCardX, y))
+                    y++;
+                for (int column = 0; column < 18; column++)
+                {
+                    int x = FirstCardX + column * CardSpacing;
+                    if (IsCardTop(pixels, grid, x, y) || IsCardTop(pixels, grid, x, y - 1) ||
+                        IsCardTop(pixels, grid, x, y + 1))
+                        cards.Add(new Rectangle(x, y, CardSize, CardSize));
+                }
+                y += CardSize - 4;
+            }
+            return cards.ToArray();
+        }
+
+        private static bool IsCardTop(byte[] pixels, Rectangle grid, int x, int y)
+        {
+            int rim = CardRim(pixels, grid, x, y);
+            return rim < 191 &&
+                CardRim(pixels, grid, x, y - 3) - rim >= 34 &&
+                CardRim(pixels, grid, x, y + 3) - rim >= 17 &&
+                HasCardSide(pixels, grid, x, y + 12) && HasCardSide(pixels, grid, x, y + 21);
+        }
+
+        private static bool HasCardSide(byte[] pixels, Rectangle grid, int x, int y)
+        {
+            int outer = Gray(pixels, grid.Width, x - 5, y - grid.Y);
+            for (int dx = -2; dx <= 2; dx++)
+                if (outer - Gray(pixels, grid.Width, x + dx, y - grid.Y) >= 36)
+                    return true;
+            return false;
+        }
+
+        private static int CardRim(byte[] pixels, Rectangle grid, int x, int y)
+        {
+            int sum = 0;
+            for (int offset = 12; offset < 92; offset += 4)
+            {
+                int index = ((y - grid.Y) * grid.Width + x + offset) * 4;
+                sum += Math.Max(pixels[index], Math.Max(pixels[index + 1], pixels[index + 2]));
+            }
+            return sum / 20;
+        }
+
+        public static byte[] DescribeIcon(Bitmap image, Rectangle card)
+        {
+            // The middle of the artwork excludes the hours label, rarity stripe and quantity.
+            Rectangle crop = new Rectangle(card.X + 10, card.Y + 36, 84, 38);
+            byte[] pixels = Raster.ReadPixels(image, crop);
+            byte[] samples = new byte[12 * 8 * 3 + 3];
+            for (int row = 0; row < 8; row++)
+            {
+                int top = row * crop.Height / 8;
+                int bottom = (row + 1) * crop.Height / 8;
+                for (int column = 0; column < 12; column++)
+                {
+                    int left = column * 7;
+                    int[] sum = new int[3];
+                    for (int y = top; y < bottom; y++)
+                        for (int x = left; x < left + 7; x++)
+                            for (int channel = 0; channel < 3; channel++)
+                                sum[channel] += pixels[(y * crop.Width + x) * 4 + channel];
+                    for (int channel = 0; channel < 3; channel++)
+                        samples[(row * 12 + column) * 3 + channel] = (byte)(sum[channel] / (7 * (bottom - top)));
+                }
+            }
+            // The challenge and Ark supply boxes share artwork. Their rarity bands differ.
+            byte[] band = Raster.ReadPixels(image, new Rectangle(card.X + 9, card.Y + 95, 21, 6));
+            for (int channel = 0; channel < 3; channel++)
+            {
+                int sum = 0;
+                for (int offset = channel; offset < band.Length; offset += 4)
+                    sum += band[offset];
+                samples[samples.Length - 3 + channel] = (byte)(sum / (band.Length / 4));
+            }
+            return samples;
+        }
+
+        public static double IconDistance(byte[] first, byte[] second)
+        {
+            if (first.Length != second.Length || first.Length <= 3)
+                throw new ArgumentException("Invalid inventory icon descriptor.");
+            int artworkSize = first.Length - 3;
+            int artwork = 0, band = 0;
+            for (int i = 0; i < artworkSize; i++)
+                artwork += Math.Abs(first[i] - second[i]);
+            for (int i = artworkSize; i < first.Length; i++)
+                band += Math.Abs(first[i] - second[i]);
+            return (0.90 * artwork / artworkSize + 0.10 * band / 3) / 255;
+        }
+
+        public static int FindItemClose(Bitmap image)
+        {
+            Rectangle stripe = new Rectangle(ItemCloseX - 36, 92, 73, 555);
+            byte[] pixels = Raster.ReadPixels(image, stripe);
+            for (int y = 18; y < stripe.Height - 18; y++)
+            {
+                if (Gray(pixels, stripe.Width, 9, y) < 190 || Gray(pixels, stripe.Width, 63, y) < 190)
+                    continue;
+                int crossed = 0;
+                for (int radius = 6; radius <= 12; radius += 3)
+                {
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        if (DarkNear(pixels, stripe.Width, 36 + side * radius, y - radius))
+                            crossed++;
+                        if (DarkNear(pixels, stripe.Width, 36 + side * radius, y + radius))
+                            crossed++;
+                    }
+                }
+                if (crossed >= 11 && DarkNear(pixels, stripe.Width, 36, y) &&
+                    Gray(pixels, stripe.Width, 36, y - 12) >= 180 && Gray(pixels, stripe.Width, 36, y + 12) >= 180)
+                    return stripe.Y + y;
+            }
+            return 0;
+        }
+
+        private static bool DarkNear(byte[] pixels, int width, int x, int y)
+        {
+            for (int dy = -2; dy <= 2; dy++)
+                for (int dx = -2; dx <= 2; dx++)
+                    if (Gray(pixels, width, x + dx, y + dy) < 147)
+                        return true;
+            return false;
+        }
+
+        private static int Gray(byte[] pixels, int width, int x, int y)
+        {
+            int offset = (y * width + x) * 4;
+            return (77 * pixels[offset + 2] + 150 * pixels[offset + 1] + 29 * pixels[offset]) >> 8;
+        }
+
+        public static Glyph[] RateDigits(Bitmap image, Rectangle area, ResourceInk ink, int strength)
+        {
+            return Glyphs.SegmentMask(NumberMask(image, area, ink, strength), area);
+        }
+
+        private static bool[,] NumberMask(Bitmap image, Rectangle area, ResourceInk ink, int strength)
+        {
+            byte[] pixels = Raster.ReadPixels(image, area);
+            bool[,] mask = new bool[area.Width, area.Height];
+            for (int y = 0; y < area.Height; y++)
+                for (int x = 0; x < area.Width; x++)
+                {
+                    int index = (y * area.Width + x) * 4;
+                    int b = pixels[index], g = pixels[index + 1], r = pixels[index + 2];
+                    int contrast;
+                    switch (ink)
+                    {
+                        case ResourceInk.Gold: contrast = r - b; break;
+                        case ResourceInk.Blue: contrast = b - r; break;
+                        case ResourceInk.Red: contrast = r - g; break;
+                        default: contrast = g - b; break;
+                    }
+                    mask[x, y] = contrast >= strength;
+                }
+            return mask;
+        }
+    }
+}
