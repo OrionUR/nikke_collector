@@ -441,21 +441,19 @@ function Read-NikkeSkills {
 }
 
 function Read-NikkeCollection {
-    param([System.Drawing.Bitmap]$Image)
-    $favorite = [NikkeCollector.Raster]::CountFavoriteStars($Image)
-    if ($favorite) {
+    param([System.Drawing.Bitmap]$Image, $Badge)
+    if (-not $Badge) { $Badge = Read-NikkeCollectionBadge $Image }
+    if ($Badge.type -eq 'favorite') {
         foreach ($area in @(,@(953,939,275,54) + ,@(962,940,369,49) + ,@(950,928,445,68))) {
             foreach ($ink in 'Original','Dark') {
                 $name = Read-NikkeText $Image $area 3 $ink
                 if ($name -match '^[\p{IsCJKUnifiedIdeographs}]{2,}$') {
-                    return [ordered]@{ name = $name; stage = $favorite; type = 'favorite' }
+                    return [ordered]@{ name = $name; stage = $Badge.stage; type = 'favorite' }
                 }
             }
         }
         throw '无法确认珍藏品名称。'
     }
-    $quality = [NikkeCollector.Raster]::CollectionBadgeQuality($Image)
-    if (-not $quality) { throw '无法确认收藏品阶段徽标的颜色。' }
     $name = $null
     foreach ($area in @(,@(966,1008,422,46) + ,@(964,1001,431,59) + ,@(964,1012,373,40))) {
         foreach ($style in @(,@(2,'Original') + ,@(3,'Original') + ,@(3,'Dark'))) {
@@ -470,21 +468,7 @@ function Read-NikkeCollection {
         if ($name) { break }
     }
     if (-not $name) { throw "无法确认收藏品名称（$read）。" }
-    $reads = [Collections.Generic.List[string]]::new()
-    foreach ($area in @(,@(1074,967,96,32) + ,@(1072,965,112,36))) {
-        $numbers = @(foreach ($mode in @(@(3,'Light'),@(4,'Light'),@(2,'Light'),@(3,'Original'),@(4,'Original'))) {
-            $stage = Read-NikkeText $Image $area $mode[0] $mode[1]
-            if ($stage) { $reads.Add($stage) }
-            if ($stage -match '^[,.:·]*(?<level>1[0-5]|[0-9])(?!\d)') {
-                [int]$Matches.level
-            }
-        })
-        if ($numbers.Count -ge 2 -and @($numbers | Select-Object -Unique).Count -eq 1) {
-            return [ordered]@{ name = $name; stage = $numbers[0]; type = $quality }
-        }
-    }
-    $log = ($reads | Select-Object -Unique) -join ' / '
-    throw "无法确认收藏品阶段数字（$log）。"
+    return [ordered]@{ name = $name; stage = $Badge.stage; type = $Badge.type }
 }
 
 function Read-NikkeRecord {
@@ -521,11 +505,11 @@ function Read-NikkeRecord {
         if ($Role.Collection) {
             $stage = '收藏品'
             $evidence = $Role.Collection.Frame
-            try { $collection = Read-NikkeCollection $Role.Collection.Frame.Image }
+            try { $collection = Read-NikkeCollection $Role.Collection.Frame.Image $Role.Collection.CollectionBadge }
             catch {
                 if (-not $Role.Collection.AlternateFrame) { throw }
                 $evidence = $Role.Collection.AlternateFrame
-                $collection = Read-NikkeCollection $evidence.Image
+                $collection = Read-NikkeCollection $evidence.Image $Role.Collection.AlternateBadge
             }
         }
         $stage = '技能等级'

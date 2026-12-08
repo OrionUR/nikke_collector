@@ -171,17 +171,31 @@ function Get-NikkePage {
             }
         }
         'Collection' {
-            $reads = ''
-            $titles = @('收藏品','珍藏品')
-            $titleMatches = Test-NikkeText $Image @(9,30,102,43) $titles -RetryLargerOriginal -FailedReads ([ref]$reads)
-            if (-not $titleMatches) {
-                if ($null -ne $FailureDetail) { $FailureDetail.Value = "收藏品页标题校验失败。OCR $reads。" }
-                return
+            $badge = $null
+            try { $badge = Read-NikkeCollectionBadge $Image }
+            catch [FormatException] {
+                $badgeFailure = $_.Exception.Message
+                $titleReads = ''
+                $titles = @('收藏品','珍藏品')
+                # A visible title also lets us leave the page safely if its data cannot be read.
+                if (-not (Test-NikkeText $Image @(9,30,102,43) $titles -RetryLargerOriginal -FailedReads ([ref]$titleReads))) {
+                    if ($null -ne $FailureDetail) {
+                        $FailureDetail.Value = "收藏品页面身份未确认。$badgeFailure 辅助标题 OCR $titleReads。"
+                    }
+                    return
+                }
             }
-            if (Test-NikkeText $Image @(75,1336,77,49) '返回' -FailedReads ([ref]$reads)) {
-                return [pscustomobject]@{ Page = $Expected }
+            $backReads = ''
+            if (-not (Test-NikkeText $Image @(75,1336,77,49) '返回' -FailedReads ([ref]$backReads))) {
+                $wideBack = Read-NikkeText $Image @(61,1329,92,59) 3
+                if ($wideBack -cne '返回') {
+                    if ($null -ne $FailureDetail) {
+                        $FailureDetail.Value = "收藏品页「返回」按钮校验失败。OCR $backReads，3×加宽原色「$wideBack」。"
+                    }
+                    return
+                }
             }
-            if ($null -ne $FailureDetail) { $FailureDetail.Value = "收藏品页「返回」按钮校验失败。OCR $reads。" }
+            return [pscustomobject]@{ Page = $Expected; CollectionBadge = $badge }
         }
     }
 }
@@ -227,6 +241,7 @@ function Wait-NikkePage {
                             if ($resumed) {
                                 $frame.Dispose()
                                 $frame = $observation.Frame = $resumed
+                                if ($Expected -eq 'Collection') { $observation.CollectionBadge = $null }
                             }
                             if ($script:NikkeCaptureDiagnostics -and -not $NoDiagnostic -and -not $Quick -and $Expected -ne 'Search') {
                                 $label = if ($Part) { "$Expected-$Part" } else { $Expected }
@@ -508,6 +523,7 @@ function Invoke-NikkeRolePages {
                 $alternate = Wait-NikkePage $window 'Collection' $Cancellation
                 $owned.Add($alternate.Frame)
                 $role.Collection | Add-Member -NotePropertyName AlternateFrame -NotePropertyValue $alternate.Frame
+                $role.Collection | Add-Member -NotePropertyName AlternateBadge -NotePropertyValue $alternate.CollectionBadge
             }
             $detail = Move-NikkePage $role.Collection @(103,1358) 'Equipment' $Cancellation -SameRole $signature
         }

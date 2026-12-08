@@ -15,5 +15,6 @@ if (-not ('NikkeCollector.Desktop' -as [type])) {
     Add-Type -Path $sources -ReferencedAssemblies 'System.dll', 'System.Drawing.dll'
 }
 . (Join-Path $PSScriptRoot 'Ocr.ps1')
+. (Join-Path $PSScriptRoot 'CollectionBadge.ps1')
 . (Join-Path $PSScriptRoot 'Catalog.ps1')
 Initialize-NikkeOcr
