@@ -3,7 +3,9 @@ param(
     [Parameter(Mandatory,ParameterSetName='Detail')][string]$DetailArchive,
     [Parameter(Mandatory,ParameterSetName='Detail')][string]$CoreSkillArchive,
     [Parameter(Mandatory,ParameterSetName='Fields')][string]$FieldArchive,
-    [Parameter(Mandatory,ParameterSetName='Readings')][string]$ReadingsArchive
+    [Parameter(Mandatory,ParameterSetName='Readings')][string]$ReadingsArchive,
+    [Parameter(Mandatory,ParameterSetName='LegLevels')][string]$LegLevelArchive,
+    [Parameter(Mandatory,ParameterSetName='CoreLevels')][string]$CoreLevelArchive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +45,39 @@ function Use-NikkeDetailEvidence {
         finally { $image.Dispose() }
     }
     finally { $buffer.Dispose(); $stream.Dispose() }
+}
+
+if ($PSCmdlet.ParameterSetName -ceq 'CoreLevels') {
+    $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $CoreLevelArchive).Path)
+    try {
+        Use-NikkeDetailEvidence $archive '00003-Read-星级-Crop-*-1920x1080.png' {
+            param($image)
+            $actual = Read-NikkeStarLevel $image
+            if ($actual.Stars -ne 6 -or $actual.Display -cne '3 星 + 03') { throw '艾可希雅应读为 3 星 + 03。' }
+        } -Origin @(2295,222)
+    }
+    finally { $archive.Dispose() }
+    '1920×1080 星级原图回归通过，艾可希雅读为 3 星 + 03。'
+    return
+}
+
+if ($PSCmdlet.ParameterSetName -ceq 'LegLevels') {
+    $expected = [ordered]@{ '00001'='03'; '00003'='03'; '00005'='03'; '00007'='03'; '00009'='04'; '00011'='03' }
+    $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $LegLevelArchive).Path)
+    try {
+        foreach ($id in $expected.Keys) {
+            Use-NikkeDetailEvidence $archive "$id-Read-腿部装备等级-Crop-*-1920x1080.png" {
+                param($image)
+                $frame = [pscustomobject]@{ Image = $image; Client = [Drawing.Rectangle]::new(0,0,1920,1080) }
+                $role = [pscustomobject]@{ ReturnDetail = [pscustomobject]@{ Frame = $frame; OffsetY = 0 } }
+                $actual = Read-NikkeGearLevel $role '腿部'
+                if ($actual -cne $expected[$id]) { throw "样张 $id 应读为 $($expected[$id])，实测 $actual。" }
+            } -Origin @(2310,1195)
+        }
+    }
+    finally { $archive.Dispose() }
+    '1920×1080 腿部装备等级回归通过，五张读为 03，一张读为 04。'
+    return
 }
 
 if ($PSCmdlet.ParameterSetName -ceq 'Readings') {

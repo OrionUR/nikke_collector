@@ -487,28 +487,33 @@ function Read-NikkeGearRow {
 function Read-NikkeGearLevel {
     param($Role, [string]$Part)
     $area = $script:GearLevelAreas[$Part]
+    $topOffsets = if ($Part -ceq '腿部') { 0,2 } else { 0 }
     $failures = @()
-    $reads = foreach ($detail in $Role.Detail, $Role.ReturnDetail) {
-        if (-not $detail) { continue }
-        $rectangle = [Drawing.Rectangle]::new($area[0], ($area[1] + $detail.OffsetY), $area[2], $area[3])
-        $glyphs = @([NikkeCollector.Glyphs]::Segment($detail.Frame.Image, $rectangle, 'White') |
-            Where-Object { $_.Bounds.Height -ge 17 })
-        if ($glyphs.Count -ne 2) {
-            $failures += "分割后得到 $($glyphs.Count) 个符合高度的字形。"
-            continue
+    foreach ($topOffset in $topOffsets) {
+        $context = if ($topOffset) { '避开顶部亮点补读时，' } else { '' }
+        $reads = foreach ($detail in $Role.Detail, $Role.ReturnDetail) {
+            if (-not $detail) { continue }
+            if ($topOffset -and ($detail.Frame.Client.Width -ne 1920 -or $detail.Frame.Client.Height -ne 1080)) { continue }
+            $rectangle = [Drawing.Rectangle]::new($area[0], ($area[1] + $detail.OffsetY + $topOffset), $area[2], ($area[3] - $topOffset))
+            $glyphs = @([NikkeCollector.Glyphs]::Segment($detail.Frame.Image, $rectangle, 'White') |
+                Where-Object { $_.Bounds.Height -ge 17 })
+            if ($glyphs.Count -ne 2) {
+                $failures += "$($context)分割后得到 $($glyphs.Count) 个符合高度的字形。"
+                continue
+            }
+            try {
+                $level = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.gearLevel })
+                if ($level -cmatch '^0[0-5]$') { $level }
+                else { $failures += "$($context)装备等级读数 $level 超出范围。" }
+            }
+            catch {
+                $failures += "$context$($_.Exception.GetBaseException().Message)"
+            }
         }
-        try {
-            $level = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.gearLevel })
-            if ($level -cmatch '^0[0-5]$') { $level }
-            else { $failures += "装备等级读数 $level 超出范围。" }
-        }
-        catch {
-            $failures += $_.Exception.GetBaseException().Message
-        }
+        $levels = @($reads | Select-Object -Unique)
+        if ($levels.Count -eq 1) { return $levels[0] }
+        if ($levels.Count -gt 1) { throw "两张装备详情的等级读数不一致（$($levels -join ' / ')）。" }
     }
-    $levels = @($reads | Select-Object -Unique)
-    if ($levels.Count -eq 1) { return $levels[0] }
-    if ($levels.Count -gt 1) { throw "两张装备详情的等级读数不一致（$($levels -join ' / ')）。" }
     throw "无法确认装备卡左下角的两位等级。$(($failures | Select-Object -Unique) -join ' ')"
 }
 
