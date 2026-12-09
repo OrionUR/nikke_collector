@@ -121,4 +121,70 @@ finally {
     $skills.Dispose()
     $normal.Dispose()
 }
-"验证通过：$verified 次实机样张读数、04 合成字形、紧凑布局、跨帧补读和非 T10 跳过。"
+
+$baseCard = [Drawing.Bitmap]::new((Join-Path $FrameDirectory 'v011-window-1080/002-Detail.png'))
+$baseReturnCard = [Drawing.Bitmap]::new((Join-Path $FrameDirectory 'v011-window-1080/002-Return.png'))
+$levelZeroPopup = [Drawing.Bitmap]::new((Join-Path $FrameDirectory 'v011-window-1080/002-腿部.png'))
+$levelThreePopup = [Drawing.Bitmap]::new((Join-Path $FrameDirectory 'v011-full-1440/016-腿部.png'))
+$skills = [Drawing.Bitmap]::new((Join-Path $FrameDirectory 'v011-full-1440/001-Skills.png'))
+$unreadablePopupCard = [Drawing.Bitmap]::new($levelThreePopup)
+try {
+    $part = '腿部'
+    $detail = Get-TestEquipment $baseCard
+    $returnDetail = Get-TestEquipment $baseReturnCard
+    foreach ($card in $detail,$returnDetail) {
+        $card.Frame | Add-Member -NotePropertyName Client -NotePropertyValue ([Drawing.Rectangle]::new(0,0,1920,1080))
+    }
+    $popup = Get-NikkePage $levelThreePopup 'Gear'
+    $zero = Get-NikkePage $levelZeroPopup 'Gear'
+    $skillPage = Get-NikkePage $skills 'Skills'
+    if ($popup.Part -cne $part -or $zero.Part -cne $part -or -not $skillPage) { throw '交叉校验样张没有通过页面校验。' }
+    $popup | Add-Member -NotePropertyName Frame -NotePropertyValue ([pscustomobject]@{ Image = $levelThreePopup })
+    $zero | Add-Member -NotePropertyName Frame -NotePropertyValue ([pscustomobject]@{ Image = $levelZeroPopup })
+    $skillPage | Add-Member -NotePropertyName Frame -NotePropertyValue ([pscustomobject]@{ Image = $skills })
+    $role = [pscustomobject]@{
+        Name = '测试角色'
+        Detail = $detail
+        ReturnDetail = $returnDetail
+        Skills = $skillPage
+        Gear = [ordered]@{ '头部' = $null; '身躯' = $null; '臂部' = $null; '腿部' = $zero }
+    }
+    if ((Read-NikkeGearStatLevel $zero $zero.Frame $part).Level -cne '00' -or
+        (Read-NikkeGearLevel $role $part) -cne '00') { throw '两路一致时应保留真实的等级 00。' }
+
+    # Pair a real 00 card with a real 03 popup to reproduce a plausible first read of 00.
+    $role.Gear[$part] = $popup
+    $statReading = Read-NikkeGearStatLevel $popup $popup.Frame $part
+    if ((Read-NikkeGearCardLevel $role $part) -cne '00' -or $statReading.Level -cne '03' -or
+        $statReading.Summary -cnotmatch '53281.*1417') { throw '未重现首读 00、弹窗能力值对应 03 的场景。' }
+    $record = Read-NikkeRecord $role ([Threading.CancellationToken]::None)
+    $dictionary = Read-NikkeDataDictionary
+    $dictionary.Roles[(Get-NikkeNameKey $role.Name)] = 1
+    $code = ConvertTo-NikkeCodeRecord $record $dictionary
+    $decoded = [NikkeCollector.DataCode]::DecodeRecord([Convert]::FromBase64String($code.Encoded))
+    if ($record.gearLevels[$part] -cne '03' -or $decoded.Levels[3] -ne 3) {
+        throw '确认后的腿部装备等级 03 未写入数据码。'
+    }
+
+    $graphics = [Drawing.Graphics]::FromImage($unreadablePopupCard)
+    try { $graphics.FillRectangle([Drawing.Brushes]::Black,1215,($popup.CloseY + 157),30,42) }
+    finally { $graphics.Dispose() }
+    $popup.Frame = [pscustomobject]@{ Image = $unreadablePopupCard }
+    $failure = try { Read-NikkeGearLevel $role $part } catch { $_.Exception.GetBaseException() }
+    if ($failure -isnot [FormatException] -or $failure.Message -cnotmatch '卡面 00.*对应 03' -or
+        -not [object]::ReferenceEquals($failure.Data['NikkeGearStatFrame'],$popup.Frame) -or
+        $failure.Data['NikkeGearStatRegion'].IsEmpty) { throw '未拒绝冲突读数或未选中弹窗诊断截图。' }
+    $failure = try { Read-NikkeRecord $role ([Threading.CancellationToken]::None) } catch { $_.Exception.GetBaseException() }
+    if ($failure -isnot [FormatException] -or $failure.Data['NikkeRoleName'] -cne $role.Name) {
+        throw '等级冲突无法确认时仍生成了角色记录。'
+    }
+}
+finally {
+    $unreadablePopupCard.Dispose()
+    $skills.Dispose()
+    $levelThreePopup.Dispose()
+    $levelZeroPopup.Dispose()
+    $baseReturnCard.Dispose()
+    $baseCard.Dispose()
+}
+"装备等级验证通过。实机卡面 $verified 次，覆盖 04 合成字形、紧凑布局、跨帧补读、非 T10 跳过、00 与 03 冲突后正确编码，以及未确认读数拒绝和诊断截图。"

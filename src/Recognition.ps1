@@ -1,4 +1,5 @@
 ﻿$script:GlyphProfiles = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'digit-profiles.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+. (Join-Path $PSScriptRoot 'GearLevelStats.ps1')
 $script:AffixNames = @(
     '最大装弹数增加', '蓄力速度增加', '优越代码伤害增加', '蓄力伤害增加',
     '攻击力增加', '命中率增加', '防御力增加', '暴击伤害增加', '暴击率增加'
@@ -484,10 +485,10 @@ function Read-NikkeGearRow {
     if ($null -ne $value) { return ,$value }
 }
 
-function Read-NikkeGearLevel {
-    param($Role, [string]$Part)
+function Read-NikkeGearCardLevel {
+    param($Role, [string]$Part, [switch]$TrimTop)
     $area = $script:GearLevelAreas[$Part]
-    $topOffsets = if ($Part -ceq '腿部') { 0,2 } else { 0 }
+    $topOffsets = if ($TrimTop) { 2 } elseif ($Part -ceq '腿部') { 0,2 } else { 0 }
     $failures = @()
     foreach ($topOffset in $topOffsets) {
         $context = if ($topOffset) { '避开顶部亮点补读时，' } else { '' }
@@ -515,6 +516,60 @@ function Read-NikkeGearLevel {
         if ($levels.Count -gt 1) { throw "两张装备详情的等级读数不一致（$($levels -join ' / ')）。" }
     }
     throw "无法确认装备卡左下角的两位等级。$(($failures | Select-Object -Unique) -join ' ')"
+}
+
+function Read-NikkePopupCardLevel {
+    param([Drawing.Bitmap]$Image, [int]$CloseY)
+    $reads = @(foreach ($offset in 157,160) {
+        $area = [Drawing.Rectangle]::new(1215,($CloseY + $offset),30,39)
+        $glyphs = @([NikkeCollector.Glyphs]::Segment($Image,$area,'White') | Where-Object { $_.Bounds.Height -ge 17 })
+        if ($glyphs.Count -ne 2) { continue }
+        try {
+            $level = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.gearLevel })
+            if ($level -cmatch '^0[0-5]$') { $level }
+        }
+        catch { continue }
+    })
+    $levels = @($reads | Select-Object -Unique)
+    if ($levels.Count -eq 1) { return $levels[0] }
+}
+
+function Read-NikkeGearLevel {
+    param($Role, [string]$Part)
+    $cardFailure = $null
+    $cardLevel = try { Read-NikkeGearCardLevel $Role $Part }
+        catch { $cardFailure = $_.Exception.GetBaseException() }
+    $popup = if ($Role.Gear) { $Role.Gear[$Part] }
+    $stats = Read-NikkeGearStatLevel $popup $popup.Frame $Part
+    if (-not $stats -and $popup.AlternateFrame) {
+        $stats = Read-NikkeGearStatLevel $popup $popup.AlternateFrame $Part
+    }
+    if (-not $stats) {
+        if ($cardFailure) { throw $cardFailure }
+        return $cardLevel
+    }
+    if ($cardLevel -ceq $stats.Level) { return $cardLevel }
+
+    # A conflicting card can still have a valid-looking level. Check the larger card in the popup.
+    $retryLevels = @($popup.Frame,$popup.AlternateFrame | ForEach-Object {
+        if ($_ -and $_.Image) { Read-NikkePopupCardLevel $_.Image $popup.CloseY }
+    } | Select-Object -Unique)
+    if (-not $retryLevels.Count -and $Part -ceq '腿部') {
+        try { $retryLevels = @(Read-NikkeGearCardLevel $Role $Part -TrimTop) }
+        catch { $retryLevels = @() }
+    }
+    $otherFrame = if ([object]::ReferenceEquals($stats.Frame,$popup.Frame)) { $popup.AlternateFrame } else { $popup.Frame }
+    $otherStats = Read-NikkeGearStatLevel $popup $otherFrame $Part
+    if ($retryLevels.Count -eq 1 -and $retryLevels[0] -ceq $stats.Level -and
+        (-not $otherStats -or $otherStats.Level -ceq $stats.Level)) { return $stats.Level }
+
+    $cardText = if ($cardLevel) { $cardLevel } else { '无法确认' }
+    $retryText = if ($retryLevels.Count) { $retryLevels -join ' / ' } else { '无法确认' }
+    $otherText = if ($otherStats) { "。另帧能力值 $($otherStats.Summary)，对应 $($otherStats.Level)" }
+    $failure = [FormatException]::new("装备等级交叉校验失败。卡面 $cardText，弹窗能力值 $($stats.Summary)，对应 $($stats.Level)，卡面补读 $retryText$otherText。")
+    $failure.Data['NikkeGearStatFrame'] = $stats.Frame
+    $failure.Data['NikkeGearStatRegion'] = $stats.Region
+    throw $failure
 }
 
 function Read-NikkeSkills {
@@ -602,6 +657,10 @@ function Read-NikkeRecord {
     catch {
         $cause = $_.Exception.GetBaseException()
         if ($Cancellation.IsCancellationRequested -or $cause -is [OperationCanceledException]) { throw }
+        if ($cause.Data['NikkeGearStatFrame']) {
+            $evidence = $cause.Data['NikkeGearStatFrame']
+            $region = $cause.Data['NikkeGearStatRegion']
+        }
         if ($script:NikkeCaptureDiagnostics -and $evidence) {
             Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$stage" -Failure -Region $region
         }

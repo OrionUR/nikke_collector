@@ -52,6 +52,19 @@ namespace NikkeCollector
             return SegmentMask(mask, area);
         }
 
+        public static Glyph[] SegmentDarkText(Bitmap source, Rectangle area, int threshold)
+        {
+            byte[] pixels = Raster.ReadPixels(source, area);
+            bool[,] mask = new bool[area.Width, area.Height];
+            for (int y = 0; y < area.Height; y++)
+                for (int x = 0; x < area.Width; x++)
+                {
+                    int offset = (y * area.Width + x) * 4;
+                    mask[x, y] = pixels[offset] <= threshold && pixels[offset + 1] <= threshold && pixels[offset + 2] <= threshold;
+                }
+            return SegmentMask(mask, area);
+        }
+
         internal static Glyph[] SegmentMask(bool[,] mask, Rectangle area)
         {
             List<Glyph> glyphs = new List<Glyph>();
