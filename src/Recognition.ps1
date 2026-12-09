@@ -528,33 +528,8 @@ function Read-NikkeSkills {
 
 function Read-NikkeCollection {
     param([System.Drawing.Bitmap]$Image, $Badge)
-    if (-not $Badge) { $Badge = Read-NikkeCollectionBadge $Image }
-    if ($Badge.type -eq 'favorite') {
-        foreach ($area in @(,@(953,939,275,54) + ,@(962,940,369,49) + ,@(950,928,445,68))) {
-            foreach ($ink in 'Original','Dark') {
-                $name = Read-NikkeText $Image $area 3 $ink
-                if ($name -match '^[\p{IsCJKUnifiedIdeographs}]{2,}$') {
-                    return [ordered]@{ name = $name; stage = $Badge.stage; type = 'favorite' }
-                }
-            }
-        }
-        throw '无法确认珍藏品名称。'
-    }
-    $name = $null
-    foreach ($area in @(,@(966,1008,422,46) + ,@(964,1001,431,59) + ,@(964,1012,373,40))) {
-        foreach ($style in @(,@(2,'Original') + ,@(3,'Original') + ,@(3,'Dark'))) {
-            $read = Read-NikkeText $Image $area $style[0] $style[1]
-            $read = $read -replace '[戏戲]斗指挥官娃娃','战斗指挥官娃娃'
-            if ($read -match '(?<name>(午睡|料理|运动|购物|咖啡|战斗)指挥官娃娃)(?<limited>\(限量版\))?') {
-                $name = $Matches.name
-                if ($Matches.limited) { $name += '（限量版）' }
-                break
-            }
-        }
-        if ($name) { break }
-    }
-    if (-not $name) { throw "无法确认收藏品名称（$read）。" }
-    return [ordered]@{ name = $name; stage = $Badge.stage; type = $Badge.type }
+    if ($Badge) { return $Badge }
+    Read-NikkeCollectionBadge $Image
 }
 
 function Read-NikkeRecord {

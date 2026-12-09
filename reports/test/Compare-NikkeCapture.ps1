@@ -32,8 +32,11 @@ for ($index = 0; $index -lt $referenceRecords.Count; $index++) {
     $totals.Stars++
     Compare-NikkeField "$role 技能组" @($expected.skills) @($observed.skills)
     $totals.Skills += $expected.skills.Count
-    Compare-NikkeField "$role 收藏品名称" $expected.collection.name $observed.collection.name
-    Compare-NikkeField "$role 收藏品阶段" $expected.collection.stage $observed.collection.stage
+    Compare-NikkeField "$role 已佩戴收藏品" ($null -ne $expected.collection) ($null -ne $observed.collection)
+    if ($expected.collection.type) {
+        Compare-NikkeField "$role 收藏品品质" $expected.collection.type $observed.collection.type
+    }
+    Compare-NikkeField "$role 收藏品等级" $expected.collection.stage $observed.collection.stage
     $totals.Collections++
     foreach ($part in @('头部','身躯','臂部','腿部')) {
         $expectedRows = $expected.gear.$part

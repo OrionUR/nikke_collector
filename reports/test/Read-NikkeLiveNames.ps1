@@ -136,11 +136,11 @@ for ($position = $start; ; $position += $step) {
                         Start-Sleep -Milliseconds 180
                         $alternate = Wait-NikkePage $current.Frame.Window 'Collection' $token
                         try {
-                            try { $record = Read-NikkeCollection $opened.Frame.Image }
-                            catch { $record = Read-NikkeCollection $alternate.Frame.Image }
+                            try { $record = Read-NikkeCollection $opened.Frame.Image $opened.CollectionBadge }
+                            catch { $record = Read-NikkeCollection $alternate.Frame.Image $alternate.CollectionBadge }
                             $results[$label] = $record
                             $completed++
-                            [Console]::WriteLine("$label $($record.name) $($record.stage) 阶段")
+                            [Console]::WriteLine("$label $($record.type) $($record.stage)")
                         }
                         catch {
                             [Console]::WriteLine("$label $($_.Exception.Message)")

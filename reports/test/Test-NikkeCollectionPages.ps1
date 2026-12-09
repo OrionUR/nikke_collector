@@ -31,11 +31,11 @@ function Clear-NikkeTestRegion {
 }
 
 $cases = [ordered]@{
-    '00172-Collection-125018577-2560x1440.jpg' = @('SR',15,'运动指挥官娃娃（限量版）')
-    '00248-Collection-125140338-2560x1440.jpg' = @('SR',15,'运动指挥官娃娃（限量版）')
-    '00329-Waiting-Collection-125335915-2560x1440.png' = @('favorite',3,'老旧的罗盘')
-    '00350-Collection-125402714-2560x1440.jpg' = @('SR',15,'午睡指挥官娃娃（限量版）')
-    '00369-Collection-125428741-2560x1440.jpg' = @('favorite',3,'反派模型')
+    '00172-Collection-125018577-2560x1440.jpg' = @('SR',15)
+    '00248-Collection-125140338-2560x1440.jpg' = @('SR',15)
+    '00329-Waiting-Collection-125335915-2560x1440.png' = @('favorite',3)
+    '00350-Collection-125402714-2560x1440.jpg' = @('SR',15)
+    '00369-Collection-125428741-2560x1440.jpg' = @('favorite',3)
 }
 $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $DiagnosticArchive).Path)
 try {
@@ -47,7 +47,7 @@ try {
             $page = Get-NikkePage $image 'Collection' -FailureDetail ([ref]$failure)
             if (-not $page -or -not $page.CollectionBadge) { throw "$($sample.Key) 页面校验失败。$failure" }
             $actual = Read-NikkeCollection $image $page.CollectionBadge
-            if (($actual.type,$actual.stage,$actual.name -join '/') -cne ($sample.Value -join '/')) {
+            if ($actual.Count -ne 2 -or ($actual.type,$actual.stage -join '/') -cne ($sample.Value -join '/')) {
                 throw "$($sample.Key) 收藏品读数偏离原图。"
             }
         }
@@ -58,12 +58,14 @@ try {
         param($image)
         $title = [Drawing.Rectangle]::new(0,0,160,90)
         $badge = [Drawing.Rectangle]::new(895,875,285,135)
+        $itemName = [Drawing.Rectangle]::new(950,1001,445,66)
         $back = [Drawing.Rectangle]::new(0,1315,190,85)
-        foreach ($scenario in 'OnlyBadge','OnlyTitle','NoReturn','NoIdentity') {
+        foreach ($scenario in 'OnlyBadge','OnlyTitle','NoItemName','NoReturn','NoIdentity') {
             $copy = $image.Clone()
             try {
                 if ($scenario -in 'OnlyBadge','NoIdentity') { Clear-NikkeTestRegion $copy $title }
                 if ($scenario -in 'OnlyTitle','NoIdentity') { Clear-NikkeTestRegion $copy $badge }
+                if ($scenario -eq 'NoItemName') { Clear-NikkeTestRegion $copy $itemName }
                 if ($scenario -eq 'NoReturn') { Clear-NikkeTestRegion $copy $back }
                 $page = Get-NikkePage $copy 'Collection'
                 switch ($scenario) {
@@ -76,6 +78,10 @@ try {
                         try { [void](Read-NikkeCollection $copy) }
                         catch [FormatException] { $rejected = $true }
                         if (-not $rejected) { throw '辅助标题不能替代收藏品数据校验。' }
+                    }
+                    'NoItemName' {
+                        $actual = Read-NikkeCollection $copy $page.CollectionBadge
+                        if ($actual.type -cne 'SR' -or $actual.stage -ne 15) { throw '物品名称缺失时应采集 SR 15 阶段。' }
                     }
                     default {
                         if ($page) { throw "缺少必要页面特征仍被接受（$scenario）。" }
