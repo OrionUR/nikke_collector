@@ -143,6 +143,9 @@ foreach ($test in @(
         elseif (-not $result[0].Stopped -or [NikkeCollector.Desktop]::Inputs) {
             throw '暂停期间停止后仍操作了游戏。'
         }
+        elseif ($test.End -eq 'StopKey' -and ($result[0].Stop.Source -cne 'F8' -or -not $result[0].Stop.Time)) {
+            throw '暂停时按 F8 应保留停止来源和触发时间。'
+        }
     }
     finally {
         $cancel.Cancel()

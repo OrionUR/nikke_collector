@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference = 'Stop'
 $project = Split-Path (Split-Path $PSScriptRoot)
+Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
 using System;
 using System.Diagnostics;
@@ -21,6 +22,8 @@ namespace NikkeCollector
         public static string Target;
         public static int ReloadFailures;
         public static int Clicks, Clears, Attempts, Frames, Disposed;
+        public static int Typed, Pasted;
+        public static bool ReplaceWithQuestion, PasteUnavailable;
         public static Stopwatch ClearDelay;
         public static CancellationTokenSource StopAfterClear;
 
@@ -31,6 +34,8 @@ namespace NikkeCollector
             Target = target;
             ReloadFailures = failures;
             Clicks = Clears = Attempts = Frames = Disposed = 0;
+            Typed = Pasted = 0;
+            ReplaceWithQuestion = PasteUnavailable = false;
             ClearDelay = null;
             StopAfterClear = null;
         }
@@ -60,7 +65,18 @@ namespace NikkeCollector
 
         public static void TypeText(SearchTestFrame frame, string text)
         {
+            Typed++;
+            if (Attempts > ReloadFailures)
+                Input = ReplaceWithQuestion ? new string('?', text.Length) : text;
+        }
+
+        public static bool TryPasteText(SearchTestFrame frame, string text, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            Pasted++;
+            if (PasteUnavailable) return false;
             if (Attempts > ReloadFailures) Input = text;
+            return true;
         }
     }
 }
@@ -80,7 +96,31 @@ function Wait-NikkePage {
     Assert-NikkeRunning $Cancellation
     [pscustomobject]@{ Frame = [NikkeCollector.SearchTestFrame]::new([NikkeCollector.Desktop]::Input) }
 }
-function Test-NikkeSearchText { param($Image,$Text) $Image -ceq $Text }
+function Test-NikkeSearchText {
+    param($Image,$Text,[ref]$Observed)
+    if ($Observed) { $Observed.Value = $Image }
+    $Image -ceq $Text
+}
+
+function Write-NikkeDiagnosticFrame {
+    param($State,$Frame,$Page,[switch]$Failure,[switch]$CropOnly,$Region,$Detail)
+    if (-not $Failure) { return }
+    if (-not $CropOnly -or $Page -cne 'SearchInputMismatch' -or $Region.Width -ne 590) {
+        throw '搜索失败应只保留输入框区域。'
+    }
+    if ($State.FailureFrame) { $State.FailureFrame.Image.Dispose() }
+    $State.FailureFrame = [pscustomobject]@{
+        Image = [NikkeCollector.SearchTestFrame]::new($Frame.Image); Page = $Page; Detail = $Detail
+    }
+    if ($script:stopOnMismatch) { $script:stopOnMismatch.Cancel() }
+}
+
+function Complete-NikkeDiagnosticScope {
+    param($State,$Failure)
+    $State.Archived = "$Failure $($State.FailureFrame.Detail)"
+    $State.FailureFrame.Image.Dispose()
+    $State.FailureFrame = $null
+}
 
 $window = [IntPtr]1
 $token = [Threading.CancellationToken]::None
@@ -129,4 +169,45 @@ finally { $script:simulateStopKey = $false }
 if (-not $stopped -or [NikkeCollector.Desktop]::Attempts -ne 0) {
     throw '清空后等待期间没有响应 F8。'
 }
-'已验证清空后等待 2 秒、F8 和取消、空框首次输入、限次重试及未确认时禁止提交。'
+
+[NikkeCollector.Desktop]::Reset(0,$hint,$hint,$target)
+[NikkeCollector.Desktop]::ReplaceWithQuestion = $true
+$script:NikkeSearchPreferPaste = $false
+$script:NikkeCaptureDiagnostics = @{}
+Submit-NikkeSearch $window $target $token
+if ([NikkeCollector.Desktop]::Typed -ne 1 -or [NikkeCollector.Desktop]::Pasted -ne 1 -or
+    [NikkeCollector.Desktop]::Clicks -ne 1 -or -not $script:NikkeSearchPreferPaste -or
+    $script:NikkeCaptureDiagnostics.FailureFrame -or [NikkeCollector.Desktop]::Frames -ne [NikkeCollector.Desktop]::Disposed) {
+    throw '查到问号后应换用粘贴并核对，恢复成功后应释放暂存诊断图。'
+}
+
+[NikkeCollector.Desktop]::Reset(0,$hint,$hint,'D')
+Submit-NikkeSearch $window 'D' $token
+if ([NikkeCollector.Desktop]::Typed -ne 1 -or [NikkeCollector.Desktop]::Pasted -ne 0) {
+    throw '纯 ASCII 姓名应沿用按键路径。'
+}
+
+[NikkeCollector.Desktop]::Reset(0,$hint,$hint,$target)
+[NikkeCollector.Desktop]::PasteUnavailable = $true
+Submit-NikkeSearch $window $target $token
+if ([NikkeCollector.Desktop]::Typed -ne 1 -or [NikkeCollector.Desktop]::Pasted -ne 1 -or
+    [NikkeCollector.Desktop]::Clicks -ne 1 -or $script:NikkeSearchPreferPaste) {
+    throw '粘贴不可用时应回到按键路径并核对回显。'
+}
+
+[NikkeCollector.Desktop]::Reset(0,$hint,$hint,$target)
+[NikkeCollector.Desktop]::ReplaceWithQuestion = $true
+$script:stopOnMismatch = [Threading.CancellationTokenSource]::new()
+$cancelled = $false
+try {
+    try { Find-NikkeSearchHits $window $target $script:stopOnMismatch.Token }
+    catch [OperationCanceledException] { $cancelled = $true }
+}
+finally { $script:stopOnMismatch.Dispose(); $script:stopOnMismatch = $null }
+if (-not $cancelled -or [NikkeCollector.Desktop]::Clicks -ne 0 -or [NikkeCollector.Desktop]::Pasted -ne 0 -or
+    $script:NikkeCaptureDiagnostics.Archived -cnotmatch '未确认时停止.*莉贝雷利奥.*Unicode 模拟按键.*\?{5}' -or
+    [NikkeCollector.Desktop]::Frames -ne [NikkeCollector.Desktop]::Disposed) {
+    throw '输入问号后停止应保存异常诊断，禁止提交搜索并释放截图。'
+}
+
+'搜索验证通过，覆盖清空后等待、F8 和取消、限次重试、问号切换 Unicode 粘贴、粘贴不可用和手动停止保留证据。'

@@ -32,7 +32,7 @@ function Remove-NikkeDiagnosticRun {
 function Write-NikkeDiagnosticFrame {
     param(
         $State,$Frame,[string]$Page,[switch]$Failure,[string]$Detail,
-        [Drawing.Rectangle]$Region = [Drawing.Rectangle]::Empty
+        [Drawing.Rectangle]$Region = [Drawing.Rectangle]::Empty,[switch]$CropOnly
     )
     if (-not $State -or $State.WriteFailed) { return }
     $slot = if ($Failure) { 'FailureFrame' } else { 'ContextFrame' }
@@ -41,6 +41,7 @@ function Write-NikkeDiagnosticFrame {
         $State[$slot] = [pscustomobject]@{
             Image = $Frame.Image.Clone(); Source = $Frame; Page = $Page
             Client = $Frame.Client; Captured = [DateTimeOffset]::Now; Detail = $Detail; Region = $Region
+            CropOnly = [bool]$CropOnly
         }
         if ($previous) { $previous.Image.Dispose() }
     }
@@ -71,8 +72,11 @@ function Complete-NikkeDiagnosticScope {
                 $bounds = [Drawing.Rectangle]::new(0,0,$original.Image.Width,$original.Image.Height)
                 $crop = $failed -and $region.Width -gt 0 -and $region.Height -gt 0 -and $bounds.Contains($region)
             }
-            $previewFrame = if ($crop) { $original }
+            if ($original.CropOnly -and -not $crop) { throw '诊断截图的局部范围超出画面。' }
+            $previewFrame = if ($original -and -not $original.CropOnly) {
+                if ($crop) { $original }
                 elseif ($context -and -not [object]::ReferenceEquals($context.Source,$original.Source)) { $context }
+            }
             foreach ($lossless in $true,$false) {
                 $frame = if ($lossless) { $original } else { $previewFrame }
                 if (-not $frame) { continue }
@@ -125,6 +129,22 @@ function Start-NikkeDiagnosticScope {
     }
 }
 
+function Format-NikkeCaptureStop {
+    param($Stop,$Request,[string]$Phase,[string]$Step,[int]$Processed,[int]$Selected)
+    $event = if ($Request -and (-not $Stop -or $Stop.Source -ceq 'CancellationRequest')) { $Request } else { $Stop }
+    $time = if ($event.Time) { $event.Time } else { [DateTimeOffset]::Now }
+    $source = switch -CaseSensitive ($event.Source) {
+        'F8' { 'F8' }
+        'StopButton' { '界面停止按钮' }
+        'WindowClose' { '关闭窗口' }
+        'InternalCancellation' { '采集任务内部取消' }
+        default { '取消请求' }
+    }
+    $line = '{0:HH:mm:ss.fff} 停止来源「{1}」。阶段「{2}」。最后步骤「{3}」。已处理妮姬 {4}/{5}。' -f $time,$source,$Phase,$Step,$Processed,$Selected
+    if ($Stop.Detail) { $line += ' 原始异常 ' + ($Stop.Detail -replace '\s+', ' ') }
+    return $line
+}
+
 function Save-NikkeDiagnosticArchive {
     param($Run,[string]$Destination,[string[]]$Messages)
     $target = [IO.Path]::GetFullPath($Destination)
@@ -149,4 +169,11 @@ function Save-NikkeDiagnosticArchive {
         else { [IO.File]::Move($temporary,$target) }
     }
     finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
+}
+
+function Save-NikkeClosedDiagnosticArchive {
+    param($Run,[string]$Directory,[string[]]$Messages)
+    if (-not $Run) { return }
+    [void][IO.Directory]::CreateDirectory($Directory)
+    Save-NikkeDiagnosticArchive $Run (Join-Path $Directory 'NIKKE-diagnostic-last-stop.zip') $Messages
 }

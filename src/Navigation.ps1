@@ -48,7 +48,10 @@ function Assert-NikkeRunning {
     param([Threading.CancellationToken]$Cancellation)
     $Cancellation.ThrowIfCancellationRequested()
     if ([NikkeCollector.Desktop]::IsStopKeyDown()) {
-        throw [OperationCanceledException]::new('已按 F8 停止采集。')
+        $stop = [OperationCanceledException]::new('已按 F8 停止采集。')
+        $stop.Data['NikkeStopKey'] = 'F8'
+        $stop.Data['NikkeStopTime'] = [DateTimeOffset]::Now
+        throw $stop
     }
 }
 

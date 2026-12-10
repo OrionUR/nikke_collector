@@ -1,4 +1,16 @@
-﻿function Test-NikkeSearchReading {
+﻿$script:NikkeSearchHint = '搜索妮姬的名字'
+$script:NikkeSearchInputRegion = [Drawing.Rectangle]::new(974,381,590,74)
+$script:NikkeSearchPreferPaste = $false
+
+function Test-NikkeSearchInputDistorted {
+    param([string]$Observed,[string]$Expected)
+    $compact = $Observed -replace '\s+',''
+    # Windows OCR can read a row of question marks as repeated digits.
+    return $compact -cmatch '^[?？]+$' -or
+        ($Expected -match '[\u3400-\u9FFF]' -and $compact -cmatch '^(?<glyph>[A-Za-z0-9])\k<glyph>+$')
+}
+
+function Test-NikkeSearchReading {
     param($Reading, [string]$Expected, [int]$Left, [int]$Right, [int]$Scale)
     if ((Get-NikkeNameKey $Reading.Text) -cne $Expected) { return $false }
 
@@ -22,7 +34,7 @@
 }
 
 function Test-NikkeSearchText {
-    param([System.Drawing.Bitmap]$Image, [string]$Text)
+    param([System.Drawing.Bitmap]$Image, [string]$Text, [ref]$Observed)
     $key = Get-NikkeNameKey $Text
     $query = [NikkeCollector.Raster]::GetSearchTextBounds($Image)
     if ($query.IsEmpty) { return $false }
@@ -32,6 +44,9 @@ function Test-NikkeSearchText {
     foreach ($scale in 2,1,3) {
         $reading = Read-NikkeOcr $Image $area $scale
         if (Test-NikkeSearchReading $reading $key $left $right $scale) { return $true }
+        if ($Observed -and $reading.Text -and (-not $Observed.Value -or (Test-NikkeSearchInputDistorted $reading.Text $Text))) {
+            $Observed.Value = $reading.Text.Trim()
+        }
     }
     if (Test-NikkeSearchReading (Read-NikkeOcr $Image $area 2 SoftDark) $key $left $right 2) { return $true }
 
@@ -39,6 +54,7 @@ function Test-NikkeSearchText {
     $area = @(($query.Left - $padding),395,($query.Width + 2 * $padding),49)
     $reading = Read-NikkeOcr $Image $area 2 SoftDark
     if (Test-NikkeSearchReading $reading $key $padding ($query.Width + $padding) 2) { return $true }
+    if ($Observed -and -not $Observed.Value) { $Observed.Value = ([string]$reading.Text).Trim() }
 
     # Add context around the full visible query so OCR can read even isolated or mixed-script names.
     $latin = $key -match '^[A-Z0-9]+$'
@@ -59,15 +75,24 @@ function Test-NikkeSearchText {
 }
 
 function Wait-NikkeSearchText {
-    param([IntPtr]$Window, [string]$Text, [Threading.CancellationToken]$Cancellation, [double]$Seconds)
+    param([IntPtr]$Window, [string]$Text, [Threading.CancellationToken]$Cancellation, [double]$Seconds, [string]$InputMode)
     $watch = Start-NikkeCaptureClock
     do {
         $search = Wait-NikkePage $Window 'Search' $Cancellation -Quick
         if ($search) {
             $matched = $false
             try {
-                $matched = Test-NikkeSearchText $search.Frame.Image $Text
+                $actual = ''
+                $matched = if ($InputMode) { Test-NikkeSearchText $search.Frame.Image $Text ([ref]$actual) }
+                    else { Test-NikkeSearchText $search.Frame.Image $Text }
                 if ($matched) { return $search }
+                if ($InputMode -and $actual -and ($actual -replace '\s+','') -cne $script:NikkeSearchHint) {
+                    $distorted = Test-NikkeSearchInputDistorted $actual $Text
+                    if ($script:NikkeCaptureDiagnostics -and ($distorted -or -not $script:NikkeCaptureDiagnostics.FailureFrame)) {
+                        Write-NikkeSearchInputEvidence $search.Frame "预期「$Text」。输入方式 $InputMode。搜索框 OCR「$actual」。"
+                    }
+                    if ($distorted) { return }
+                }
             }
             finally { if (-not $matched) { $search.Frame.Dispose() } }
         }
@@ -75,21 +100,34 @@ function Wait-NikkeSearchText {
     } while ($watch.Elapsed.TotalSeconds -lt $Seconds)
 }
 
+function Write-NikkeSearchInputEvidence {
+    param($Frame,[string]$Detail)
+    Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $Frame 'SearchInputMismatch' -Failure -CropOnly -Region $script:NikkeSearchInputRegion -Detail $Detail
+}
+
 function Save-NikkeSearchFailure {
-    param([IntPtr]$Window, [string]$Page)
+    param([IntPtr]$Window, [string]$Page, [string]$InputFailure)
     if (-not $script:NikkeCaptureDiagnostics) { return }
     try { $frame = [NikkeCollector.Desktop]::Capture($Window) }
     catch { return }
-    try { Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $frame $Page -Failure }
+    try {
+        if ($InputFailure) { Write-NikkeSearchInputEvidence $frame $InputFailure }
+        else { Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $frame $Page -Failure }
+    }
     finally { $frame.Dispose() }
 }
 
 function Submit-NikkeSearch {
     param([IntPtr]$Window, [string]$Query, [Threading.CancellationToken]$Cancellation)
-    $hint = '搜索妮姬的名字'
+    $hint = $script:NikkeSearchHint
     $typed = $null
     $waitAfterClear = $false
-    for ($attempt = 0; $attempt -lt 3 -and -not $typed; $attempt++) {
+    $useUnicode = $Query -cmatch '[^\x00-\x7F]'
+    $pasteModes = if ($useUnicode) {
+        $script:NikkeSearchPreferPaste,(-not $script:NikkeSearchPreferPaste),$script:NikkeSearchPreferPaste
+    } else { $false,$false,$false }
+    $attempted = [Collections.Generic.List[string]]::new()
+    for ($attempt = 0; $attempt -lt $pasteModes.Count -and -not $typed; $attempt++) {
         $search = Wait-NikkePage $Window 'Search' $Cancellation
         try {
             if (Test-NikkeSearchText $search.Frame.Image $Query) {
@@ -121,22 +159,41 @@ function Submit-NikkeSearch {
             $empty = Wait-NikkeSearchText $Window $hint $Cancellation 4
             if (-not $empty) { continue }
         }
+        $paste = $pasteModes[$attempt]
+        $mode = if ($paste) { 'Unicode 剪贴板粘贴' } else { 'Unicode 模拟按键' }
+        $attempted.Add($mode)
+        Write-Information -Tags 'NikkeCaptureStep' -MessageData "用 $mode 输入「$Query」" -InformationAction Continue
         try {
-            Invoke-NikkeInput $empty $Cancellation {
+            $sent = Invoke-NikkeInput $empty $Cancellation {
                 param($frame)
                 [NikkeCollector.Desktop]::Click($frame, 1210, 418)
                 Start-Sleep -Milliseconds 230
                 Assert-NikkeRunning $Cancellation
-                [NikkeCollector.Desktop]::TypeText($frame, $Query)
+                if ($paste) { [NikkeCollector.Desktop]::TryPasteText($frame, $Query, $Cancellation) }
+                else { [NikkeCollector.Desktop]::TypeText($frame, $Query); $true }
             }
         }
         finally { $empty.Frame.Dispose() }
+        if (-not $sent) {
+            $attempted[$attempted.Count - 1] += '（剪贴板不可用）'
+            continue
+        }
         # The placeholder can reappear before a roster reload accepts input.
-        $typed = Wait-NikkeSearchText $Window $Query $Cancellation 1.8
+        Write-Information -Tags 'NikkeCaptureStep' -MessageData "核对搜索框中的「$Query」（$mode）" -InformationAction Continue
+        $typed = Wait-NikkeSearchText $Window $Query $Cancellation 1.8 -InputMode $mode
+        if ($typed -and $useUnicode) { $script:NikkeSearchPreferPaste = $paste }
     }
     if (-not $typed) {
-        Save-NikkeSearchFailure $Window 'SearchInputTimeout'
-        throw [FormatException]::new("未能确认搜索框已输入「$Query」。")
+        $paths = if ($attempted.Count) { $attempted -join '、' } else { '未能确认空搜索框' }
+        if (-not $script:NikkeCaptureDiagnostics.FailureFrame) {
+            Save-NikkeSearchFailure $Window 'SearchInputTimeout' -InputFailure "预期「$Query」。输入步骤 $paths。搜索框文字未确认。"
+        }
+        throw [FormatException]::new("未能确认搜索框已输入「$Query」。输入步骤 $paths。")
+    }
+    $evidence = $script:NikkeCaptureDiagnostics.FailureFrame
+    if ($evidence.Page -ceq 'SearchInputMismatch') {
+        $script:NikkeCaptureDiagnostics.FailureFrame = $null
+        $evidence.Image.Dispose()
     }
     try {
         Invoke-NikkeInput $typed $Cancellation {
@@ -151,7 +208,14 @@ function Submit-NikkeSearch {
 
 function Find-NikkeSearchHits {
     param([IntPtr]$Window, [string]$Query, [Threading.CancellationToken]$Cancellation)
-    Submit-NikkeSearch $Window $Query $Cancellation
+    try { Submit-NikkeSearch $Window $Query $Cancellation }
+    catch {
+        if (($Cancellation.IsCancellationRequested -or $_.Exception.GetBaseException() -is [OperationCanceledException]) -and
+            $script:NikkeCaptureDiagnostics.FailureFrame.Page -ceq 'SearchInputMismatch') {
+            Complete-NikkeDiagnosticScope $script:NikkeCaptureDiagnostics '搜索输入未确认时停止采集。'
+        }
+        throw
+    }
     $watch = Start-NikkeCaptureClock
     do {
         $result = Wait-NikkePage $Window 'Search' $Cancellation -Quick

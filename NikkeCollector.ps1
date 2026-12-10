@@ -637,6 +637,9 @@ function Start-NikkeCapture {
     $ui.StatusText.Text = '正在启动采集'
     Add-NikkeActivity $ui.StatusText.Text -Diagnostic
     $script:captureMessage = $ui.StatusText.Text
+    $script:captureStep = $script:captureMessage
+    $script:capturePhase = '启动采集'
+    $script:captureStopRequest = $null
     $script:noticePhase = $script:captureMessage
     $script:shownPauseState = $null
     $noticeTitle.Text = $script:noticePhase
@@ -699,11 +702,19 @@ function Switch-NikkeCapturePause {
 }
 
 function Stop-NikkeCapture {
+    param([string]$Source = 'StopButton')
     if (-not $script:capturePending -or $script:capturePending.IsCompleted -or $script:captureCancellation.IsCancellationRequested) { return }
+    $script:captureStopRequest = [pscustomobject]@{ Source = $Source; Time = [DateTimeOffset]::Now }
     $script:captureCancellation.Cancel()
     $ui.StatusText.Text = '正在停止采集'
     Add-NikkeActivity $ui.StatusText.Text
     Update-NikkeControls
+}
+
+function Add-NikkeCaptureStopDetail {
+    param($Stop)
+    $line = Format-NikkeCaptureStop $Stop $script:captureStopRequest $script:capturePhase $script:captureStep $script:rolesProcessed $script:rolesRequested
+    $script:activityLines.Add($line)
 }
 
 $captureTimer = [Windows.Threading.DispatcherTimer]::new()
@@ -719,8 +730,13 @@ $captureTimer.Add_Tick({
             $script:activityLines.Add(('{0:HH:mm:ss.fff} {1}' -f $entry.TimeGenerated,$update))
             continue
         }
+        if ('NikkeCaptureStep' -in $entry.Tags) {
+            $script:captureStep = [string]$update
+            continue
+        }
         if ($update.Phase) {
             $readingResources = $update.Phase -eq 'Resources'
+            $script:capturePhase = if ($readingResources) { '资源采集' } else { '妮姬采集' }
             $script:noticePhase = $update.Message
             $noticeProgress.Visibility = if ($readingResources) { 'Collapsed' } else { 'Visible' }
             $noticeProgress.Text = "$script:rolesProcessed / $script:rolesRequested"
@@ -732,7 +748,10 @@ $captureTimer.Add_Tick({
             $noticeProgress.Text = "$script:rolesProcessed / $script:rolesRequested"
         }
         $message = if ($update -is [string]) { $update } else { $update.Message }
-        if ($message) { $script:captureMessage = $message; Add-NikkeActivity $message }
+        if ($message) {
+            $script:captureMessage = $script:captureStep = $message
+            Add-NikkeActivity $message
+        }
     }
     if (-not $completed) {
         $pauseState = $script:capturePause.State
@@ -775,6 +794,7 @@ $captureTimer.Add_Tick({
             }
             $log.CaptureTabs.SelectedItem = $log.ResultTab
         }
+        if ($session.Stopped) { Add-NikkeCaptureStopDetail $session.Stop }
         $ui.StatusText.Text = if ($session.Stopped) { '已停止本轮采集' }
             elseif ($session.Issues.Count) {
                 if ($session.Characters.characters.Count -or $session.Resources) { '部分采集完成，请查看运行日志' }
@@ -789,7 +809,14 @@ $captureTimer.Add_Tick({
         Add-NikkeActivity $ui.StatusText.Text -Diagnostic
     }
     catch {
-        $message = if ($script:captureCancellation.IsCancellationRequested) { '已停止本轮采集。' } else { $_.Exception.GetBaseException().Message }
+        $cause = $_.Exception.GetBaseException()
+        $message = if ($script:captureCancellation.IsCancellationRequested) {
+            Add-NikkeCaptureStopDetail ([pscustomobject]@{
+                Source = 'CancellationRequest'
+                Detail = if ($cause -isnot [OperationCanceledException]) { "$($cause.GetType().FullName) $($cause.Message)" }
+            })
+            '已停止本轮采集。'
+        } else { $cause.Message }
         $ui.StatusText.Text = $message
         Add-NikkeActivity $message -Diagnostic
     }
@@ -803,7 +830,11 @@ $captureTimer.Add_Tick({
         Clear-NikkeCapturePause
         $ui.Progress.IsIndeterminate = $false
         Update-NikkeControls
-        if ($script:closeRequested -and -not $script:updatePending) { $dialog.Close() }
+        if ($script:closeRequested -and -not $script:updatePending) {
+            try { Save-NikkeClosedDiagnosticArchive $script:diagnosticRun $settings $script:activityLines.ToArray() }
+            catch { Add-NikkeActivity "关闭前无法保存诊断。$($_.Exception.GetBaseException().Message)" }
+            $dialog.Close()
+        }
         else {
             if ($dialog.WindowState -eq 'Minimized') { $dialog.WindowState = 'Normal' }
             [void]$dialog.Activate()
@@ -945,7 +976,7 @@ $dialog.Add_Closing({
     if ($script:capturePending) {
         $eventArgs.Cancel = $true
         $script:closeRequested = $true
-        Stop-NikkeCapture
+        Stop-NikkeCapture -Source WindowClose
     }
     if ($script:updatePending) {
         $eventArgs.Cancel = $true

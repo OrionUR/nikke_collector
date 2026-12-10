@@ -12,17 +12,16 @@
     $phases = [ordered]@{}
     if ($Names.Count) { $phases.Characters = '妮姬' }
     if ($Resources) { $phases.Resources = '资源' }
-    $results = [ordered]@{ Characters = $null; Resources = $null; Stopped = $false; Issues = @() }
+    $results = [ordered]@{ Characters = $null; Resources = $null; Stopped = $false; Stop = $null; Issues = @() }
     $issues = [Collections.Generic.List[string]]::new()
 
     foreach ($phase in $phases.Keys) {
-        if ($Cancellation.IsCancellationRequested) { $results.Stopped = $true; break }
         $label = $phases[$phase]
-        Write-Information -MessageData ([pscustomobject]@{
-            Phase = $phase; Message = "正在采集$label"
-        }) -InformationAction Continue
-
         try {
+            $Cancellation.ThrowIfCancellationRequested()
+            Write-Information -MessageData ([pscustomobject]@{
+                Phase = $phase; Message = "正在采集$label"
+            }) -InformationAction Continue
             $captureOptions = @{ Cancellation = $Cancellation }
             if ($Pause) { $captureOptions.Pause = $Pause }
             if ($DiagnosticDirectory) {
@@ -50,6 +49,16 @@
             $cause = $_.Exception.GetBaseException()
             if ($Cancellation.IsCancellationRequested -or $cause -is [OperationCanceledException]) {
                 $results.Stopped = $true
+                $source = if ($cause.Data['NikkeStopKey'] -ceq 'F8') { 'F8' }
+                    elseif ($Cancellation.IsCancellationRequested) { 'CancellationRequest' }
+                    else { 'InternalCancellation' }
+                $results.Stop = [pscustomobject]@{
+                    Source = $source
+                    Time = if ($cause.Data['NikkeStopTime']) { $cause.Data['NikkeStopTime'] } else { [DateTimeOffset]::Now }
+                    Detail = if ($source -ceq 'InternalCancellation' -or $cause -isnot [OperationCanceledException]) {
+                        "$($cause.GetType().FullName) $($cause.Message)"
+                    }
+                }
                 break
             }
             $issues.Add("${label}采集失败。$($cause.Message)")

@@ -5,8 +5,10 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Windows.Forms;
 
 namespace NikkeCollector
 {
@@ -230,6 +232,98 @@ namespace NikkeCollector
             SendInputs(inputs);
         }
 
+        public static bool TryPasteText(WindowFrame frame, string text, CancellationToken cancellation)
+        {
+            bool sent = false;
+            Exception failure = null;
+            Thread worker = new Thread(delegate()
+            {
+                try { sent = PasteUnicodeText(frame, text, cancellation); }
+                catch (Exception error) { failure = error; }
+            });
+            worker.IsBackground = true;
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.Start();
+            worker.Join();
+            if (failure != null)
+                ExceptionDispatchInfo.Capture(failure).Throw();
+            return sent;
+        }
+
+        private static bool PasteUnicodeText(WindowFrame frame, string text, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            UsePhysicalPixels();
+            if (GetGameClient(frame.Window) != frame.Client)
+                throw new InvalidOperationException("The NIKKE window moved before pasting.");
+            uint previousSequence = GetClipboardSequenceNumber();
+            if (previousSequence == 0)
+                return false;
+            IDataObject previous;
+            DataObject temporary = new DataObject();
+            temporary.SetText(text, TextDataFormat.UnicodeText);
+            try
+            {
+                previous = Clipboard.GetDataObject();
+                if (GetClipboardSequenceNumber() != previousSequence)
+                    return false;
+                Clipboard.SetDataObject(temporary, false, 2, 40);
+            }
+            catch (ExternalException)
+            {
+                return false;
+            }
+
+            uint sequence = GetClipboardSequenceNumber();
+            try
+            {
+                // Render the text so the game can paste it while the STA thread is waiting.
+                if (OleFlushClipboard() < 0)
+                    return false;
+                sequence = GetClipboardSequenceNumber();
+                try
+                {
+                    if (!String.Equals(Clipboard.GetText(TextDataFormat.UnicodeText), text, StringComparison.Ordinal))
+                    {
+                        sequence = 0;
+                        return false;
+                    }
+                }
+                catch (ExternalException) { return false; }
+                cancellation.ThrowIfCancellationRequested();
+                if (GetGameClient(frame.Window) != frame.Client)
+                    throw new InvalidOperationException("The NIKKE window moved before pasting.");
+                if (sequence == 0 || GetClipboardSequenceNumber() != sequence)
+                    return false;
+
+                SendInputs(new[] {
+                    KeyboardKey(0x11, 0), KeyboardKey(0x56, 0),
+                    KeyboardKey(0x56, KeyUp), KeyboardKey(0x11, KeyUp)
+                });
+                cancellation.WaitHandle.WaitOne(400);
+                cancellation.ThrowIfCancellationRequested();
+                return true;
+            }
+            finally
+            {
+                if (sequence != 0 && GetClipboardSequenceNumber() == sequence)
+                {
+                    if (previous == null)
+                        Clipboard.Clear();
+                    else
+                        Clipboard.SetDataObject(previous, true, 4, 50);
+                }
+            }
+        }
+
+        private static Input KeyboardKey(ushort key, uint flags)
+        {
+            return new Input {
+                Type = KeyboardInputType,
+                Data = new InputData { Keyboard = new KeyboardInput { Key = key, Flags = flags } }
+            };
+        }
+
         private static void SendMouse(MouseInput mouse)
         {
             SendInputs(new[] { new Input { Data = new InputData { Mouse = mouse } } });
@@ -322,6 +416,10 @@ namespace NikkeCollector
         private static extern bool SetForegroundWindow(IntPtr window);
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")]
+        private static extern uint GetClipboardSequenceNumber();
+        [DllImport("ole32.dll")]
+        private static extern int OleFlushClipboard();
         [DllImport("user32.dll")]
         private static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
         [DllImport("user32.dll")]
