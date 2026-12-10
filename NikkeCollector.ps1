@@ -32,7 +32,7 @@ catch {
 $ui = @{}
 foreach ($control in @('StartButton','PauseButton','StopButton','CollectCharacters','CollectResources','UpdateButton','CountText','StatusText','Progress',
     'VersionText','CatalogSource','SelectedCount','EmptySelection','RosterScroll','ConfirmedPortraits','PortraitHint',
-    'CodeLine','CodeBox','CopyCodeButton','OpenAckButton','ModalShade','MainViewport','MainLayout')) {
+    'CodeLine','CodeBox','CopyCodeButton','ModalShade','MainViewport','MainLayout')) {
     $ui[$control] = $dialog.FindName($control)
 }
 $log = @{}
@@ -84,14 +84,13 @@ $script:pickerSize = [Windows.Size]::new(0,0)
 $script:confirmedRows = @()
 $script:characterCode = ''
 $script:resourceCode = ''
-$script:pendingReceipt = $null
 $script:diagnosticRun = $null
 $script:activityLines = [Collections.Generic.List[string]]::new()
 $script:updateLines = [Collections.Generic.List[object]]::new()
 $settings = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'NikkeCollector'
 $selectionPath = Join-Path $settings 'selection.txt'
 $captureModePath = Join-Path $settings 'capture-mode.json'
-$syncStatePath = Join-Path $settings 'data-code-state.xml'
+$captureHistoryPath = Join-Path $settings 'capture-history.xml'
 $firstUsePath = Join-Path $settings 'first-use-shown.txt'
 $engineScript = Join-Path $PSScriptRoot 'Collect-Nikke.ps1'
 $sessionScript = Join-Path $PSScriptRoot 'src\CaptureSession.ps1'
@@ -148,7 +147,7 @@ function Show-NikkeFirstUse {
         '1. 登录 NIKKE，让游戏停在大厅。'
         '2. 采集妮姬时，先点「点击选择妮姬」选人。勾选需要的采集项，再点「开始采集」。'
         '3. 采集完成后，点击「复制数据码」，把数据码发给 QQ 机器人。'
-        '4. 收到妮姬数据的 ACK 码后，在弹窗中粘贴并确认。可点击「填写 ACK」重新打开弹窗。'
+        '4. 重采时，已成功采集的妮姬默认跳过。取消对应勾选后可重新采集。'
         '5. 点击「暂停」或「继续」控制本轮任务。游戏在前台时，按 F7 暂停或继续，按 F8 停止。'
     )) { Add-NikkeActivity $line }
     try {
@@ -229,7 +228,6 @@ function Update-NikkeControls {
     $running = $null -ne $script:capturePending
     $available = -not $running -and $script:updateOperation -ne 'Install'
     $characters = $ui.CollectCharacters.IsChecked -and $script:confirmedRows.Count -gt 0
-    $needsReceipt = $null -ne $script:pendingReceipt
     $ui.StartButton.IsEnabled = $available -and ($characters -or $ui.CollectResources.IsChecked)
     $ui.StopButton.IsEnabled = $running -and -not $script:capturePending.IsCompleted -and -not $script:captureCancellation.IsCancellationRequested
     $pauseState = $script:capturePause.State
@@ -241,9 +239,7 @@ function Update-NikkeControls {
     $ui.EmptySelection.IsEnabled = $available
     $ui.UpdateButton.IsEnabled = $available -and $null -eq $script:updatePending
     $ui.CopyCodeButton.IsEnabled = $available -and [bool]$ui.CodeBox.Text
-    $ui.OpenAckButton.Visibility = if ($needsReceipt) { 'Visible' } else { 'Collapsed' }
-    $ui.OpenAckButton.IsEnabled = $available -and $needsReceipt
-    $ui.CodeLine.Visibility = if ($available -and ($ui.CodeBox.Text -or $needsReceipt)) { 'Visible' } else { 'Collapsed' }
+    $ui.CodeLine.Visibility = if ($available -and $ui.CodeBox.Text) { 'Visible' } else { 'Collapsed' }
     $log.SaveDiagnostics.IsEnabled = $available -and $null -ne $script:diagnosticRun
 }
 
@@ -297,90 +293,19 @@ function Update-NikkeCodeDisplay {
         $ui.CodeBox.Text = $code
         $ui.CopyCodeButton.Content = '复制数据码'
     }
-    $ui.CodeBox.ToolTip = if ($script:characterCode) { '收到 NK1-ACK 后，点击「填写 ACK」或在主界面按 Ctrl+V。' }
     $ui.CodeBox.Visibility = if ($code) { 'Visible' } else { 'Collapsed' }
     $ui.CopyCodeButton.Visibility = $ui.CodeBox.Visibility
     Update-NikkeControls
 }
 
-function Apply-NikkeRobotReply {
-    param([string]$Reply)
-    if ($Reply -clike '数据码基准不一致，当前导入版本为 *') {
-        $script:pendingReceipt = Restore-NikkeCodeRevision $syncStatePath $Reply $dictionary.Version
-        if (-not $script:characterCode) { $script:resourceCode = '' }
-        $script:characterCode = $script:pendingReceipt.Code
-        Update-NikkeCodeDisplay
-        Add-NikkeActivity '已按 robot 的导入版本重新生成数据码，请复制后发送。'
-        return
-    }
-    $revision = Confirm-NikkeCodeReceipt $syncStatePath $Reply $dictionary.Version
-    $script:pendingReceipt = (Read-NikkeCodeState $syncStatePath).Pending
-    if ($script:characterCode -or -not $script:resourceCode) {
-        $script:characterCode = $script:pendingReceipt.Code
-    }
-    Update-NikkeCodeDisplay
-    Add-NikkeActivity "已确认 robot 录入第 $revision 批。"
-}
-
-function Show-NikkeAckDialog {
-    param([ValidateSet('Copied','Entry','Pending')][string]$Mode)
-    try {
-        $prompt = Read-NikkeWindow (Join-Path $PSScriptRoot 'src\NikkeAckDialog.xaml')
-        $prompt.Owner = $dialog
-        if ($Mode -eq 'Pending') {
-            $prompt.Title = '上一批数据码尚未确认'
-            $prompt.FindName('ReceiptField').Visibility = 'Collapsed'
-            $prompt.FindName('Message').Text = @(
-                '上一批妮姬数据码尚未填写 ACK 码。'
-                '确认后继续采集，新数据码会包含未确认的变化。'
-                '取消可返回补填。'
-            ) -join [Environment]::NewLine
-        }
-        else {
-            $instruction = if ($Mode -eq 'Copied') { '请把已复制的数据码发给 QQ 机器人。' }
-                else { '请将数据码发给 QQ 机器人。' }
-            $prompt.FindName('Message').Text = $instruction + [Environment]::NewLine + '收到 ACK 码后，粘贴到下方并确认。'
-        }
-        $prompt.FindName('Heading').Text = $prompt.Title
-        $prompt.Add_ContentRendered({
-            param($sender,$eventArgs)
-            $focus = if ($sender.FindName('ReceiptField').IsVisible) { 'ReceiptInput' } else { 'CancelAck' }
-            [void]$sender.FindName($focus).Focus()
-        })
-        $prompt.FindName('ConfirmAck').Add_Click({
-            param($sender,$eventArgs)
-            $window = [Windows.Window]::GetWindow($sender)
-            if ($window.FindName('ReceiptField').Visibility -eq 'Visible') {
-                $inputBox = $window.FindName('ReceiptInput')
-                try { Apply-NikkeRobotReply $inputBox.Text.Trim() }
-                catch {
-                    $message = $window.FindName('ReceiptError')
-                    $message.Text = $_.Exception.GetBaseException().Message
-                    $message.Visibility = 'Visible'
-                    [void]$inputBox.Focus()
-                    return
-                }
-            }
-            $window.DialogResult = $true
-        })
-        $ui.ModalShade.Visibility = 'Visible'
-        return [bool]$prompt.ShowDialog()
-    }
-    catch {
-        Add-NikkeActivity "无法打开回执窗口。$($_.Exception.GetBaseException().Message)"
-        return $false
-    }
-    finally { $ui.ModalShade.Visibility = 'Collapsed' }
-}
-
 function Show-NikkeRescanDialog {
-    param([string[]]$Names)
+    param([hashtable]$Choices)
     try {
         $prompt = Read-NikkeWindow (Join-Path $PSScriptRoot 'src\NikkeRescanDialog.xaml')
         $prompt.Owner = $dialog
-        $rows = @(foreach ($row in $script:confirmedRows.Where({ $_.Name -in $Names })) {
+        $rows = @(foreach ($row in $script:confirmedRows.Where({ $Choices.ContainsKey($_.Name) })) {
             $choice = $row.Copy()
-            $choice.Selected = $true
+            $choice.Selected = $Choices[$row.Name]
             $choice
         })
         $prompt.FindName('SkipChoices').ItemsSource = @(foreach ($row in $rows) { New-NikkeCatalogCard $row })
@@ -421,15 +346,13 @@ function Show-NikkeCharacters {
     foreach ($record in $Result.characters) { $found[$record.name] = $record }
     foreach ($skip in $Result.skipped) { $missed[$skip.name] = $skip.detail }
     try {
-        $failedNames = @($Result.skipped | Where-Object { $_.reason -in @('read_error','unconfirmed') } | ForEach-Object { $_.name })
-        $batch = New-NikkeCodeBatch $syncStatePath $Result.characters $dictionary -FailedNames $failedNames
-        foreach ($issue in $batch.Issues) { Add-NikkeActivity $issue }
-        $script:pendingReceipt = $batch.Frame
-        $script:characterCode = $batch.Frame.Code
-        if ($batch.Frame) { Add-NikkeActivity "本轮数据码包含 $($batch.Frame.Records.Count) 名妮姬。" }
-        elseif ($found.Count -and -not $batch.Issues.Count) { Add-NikkeActivity '本轮妮姬数据没有变化。' }
-        foreach ($name in $batch.ChangedRecords.Keys) {
-            try { $changes[$name] = @(Get-NikkeCharacterChanges $batch.ChangedRecords[$name] $dictionary) }
+        $failedNames = @($Result.skipped | ForEach-Object { $_.name })
+        $encoded = New-NikkeCharacterCode $captureHistoryPath $Result.characters $dictionary -FailedNames $failedNames
+        foreach ($issue in $encoded.Issues) { Add-NikkeActivity $issue }
+        $script:characterCode = $encoded.Code
+        if ($encoded.Code) { Add-NikkeActivity "本轮数据码包含 $($encoded.RecordCount) 名妮姬。" }
+        foreach ($name in $encoded.ChangedRecords.Keys) {
+            try { $changes[$name] = @(Get-NikkeCharacterChanges $encoded.ChangedRecords[$name] $dictionary) }
             catch { Add-NikkeActivity "无法显示 $name 的变化。$($_.Exception.GetBaseException().Message)" }
         }
     }
@@ -523,7 +446,7 @@ $log.CaptureTabs.Add_SelectionChanged({
     param($sender, $eventArgs)
     if ($eventArgs.Source -eq $sender) { Request-NikkeActivityScroll }
 })
-$log.SaveDiagnostics.Add_Click({
+function Save-NikkeCaptureDiagnostic {
     if ($script:capturePending -or -not $script:diagnosticRun) { return }
     $save = [Microsoft.Win32.SaveFileDialog]::new()
     $save.Filter = 'ZIP (*.zip)|*.zip'
@@ -535,7 +458,30 @@ $log.SaveDiagnostics.Add_Click({
         Add-NikkeActivity "已生成诊断包 $([IO.Path]::GetFileName($save.FileName))"
     }
     catch { Add-NikkeActivity "生成诊断包失败。$($_.Exception.GetBaseException().Message)" }
-})
+}
+
+function Show-NikkeCaptureFailure {
+    param([string]$Summary)
+    try {
+        $prompt = Read-NikkeWindow (Join-Path $PSScriptRoot 'src\NikkeCaptureFailureDialog.xaml')
+        $prompt.Owner = $dialog
+        $prompt.FindName('FailureSummary').Text = $Summary
+        $saveButton = $prompt.FindName('SaveFailureDiagnostics')
+        $saveButton.IsEnabled = $null -ne $script:diagnosticRun
+        $saveButton.Add_Click({
+            param($sender,$eventArgs)
+            $window = [Windows.Window]::GetWindow($sender)
+            $window.DialogResult = $true
+        })
+        $ui.ModalShade.Visibility = 'Visible'
+        $save = $prompt.ShowDialog()
+    }
+    catch { Add-NikkeActivity "无法显示识别失败提醒。$($_.Exception.GetBaseException().Message)" }
+    finally { $ui.ModalShade.Visibility = 'Collapsed' }
+    if ($save) { Save-NikkeCaptureDiagnostic }
+}
+
+$log.SaveDiagnostics.Add_Click({ Save-NikkeCaptureDiagnostic })
 Show-NikkeSelectedResult
 $ui.CopyCodeButton.Add_Click({
     $code = $ui.CodeBox.Text
@@ -550,34 +496,9 @@ $ui.CopyCodeButton.Add_Click({
         Add-NikkeActivity "复制数据码失败。$($_.Exception.GetBaseException().Message)"
         return
     }
-    if ($script:characterCode -and $script:pendingReceipt) { [void](Show-NikkeAckDialog Copied) }
-})
-$ui.OpenAckButton.Add_Click({
-    if ($ui.OpenAckButton.IsEnabled) { [void](Show-NikkeAckDialog Entry) }
-})
-$dialog.Add_PreviewKeyDown({
-    param($sender,$eventArgs)
-    if ($eventArgs.Key -ne 'V' -or -not ([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Control)) { return }
-    if ($script:capturePending -or $script:updateOperation -eq 'Install') { return }
-    try {
-        $reply = [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText).Trim()
-        if ($reply -cnotlike 'NK1-ACK *' -and $reply -cnotlike '数据码基准不一致，当前导入版本为 *') { return }
-        $eventArgs.Handled = $true
-        Apply-NikkeRobotReply $reply
-    }
-    catch { Add-NikkeActivity $_.Exception.GetBaseException().Message }
 })
 try { Set-NikkeCatalogSelection $script:catalogRows (Read-NikkeSavedSelection $selectionPath) }
 catch { Add-NikkeActivity '本地已选名单无法读取。' }
-try {
-    $script:pendingReceipt = Get-NikkePendingCode $syncStatePath $dictionary.Version
-    if ($script:pendingReceipt) {
-        $script:characterCode = $script:pendingReceipt.Code
-        Update-NikkeCodeDisplay
-        Add-NikkeActivity '已恢复待确认的妮姬数据码。'
-    }
-}
-catch { Add-NikkeActivity $_.Exception.GetBaseException().Message }
 Update-NikkeRoster
 Update-NikkeControls
 
@@ -586,18 +507,21 @@ function Start-NikkeCapture {
     $names = [string[]]@(if ($ui.CollectCharacters.IsChecked) { $script:confirmedRows.Name })
     $resources = [bool]$ui.CollectResources.IsChecked
     $skipped = @()
-    $confirmationError = ''
+    $historyError = ''
     if ($names.Count) {
-        $eligible = @(try { Get-NikkeConfirmedNames $names $dictionary (Read-NikkeCodeState $syncStatePath) }
-            catch { $confirmationError = "无法读取 ACK 确认记录。$($_.Exception.GetBaseException().Message)" })
-        if ($eligible.Count) {
-            $selection = Show-NikkeRescanDialog $eligible
+        $choices = try { Get-NikkeCaptureChoices $names $dictionary (Read-NikkeCaptureHistory $captureHistoryPath) }
+            catch { $historyError = "无法读取本地采集记录。$($_.Exception.GetBaseException().Message)" }
+        if ($choices.Count) {
+            $selection = Show-NikkeRescanDialog $choices
             if (-not $selection) { return }
             $skipped = $selection.Skipped
             $names = [string[]]@($names.Where({ $_ -notin $skipped }))
         }
     }
     if (-not $resources -and -not $names.Count -and $skipped.Count) {
+        $script:characterCode = ''
+        $script:resourceCode = ''
+        Update-NikkeCodeDisplay
         $ui.CountText.Text = ''
         $ui.Progress.Visibility = 'Collapsed'
         $ui.StatusText.Text = "本轮已跳过全部 $($skipped.Count) 名妮姬"
@@ -605,13 +529,12 @@ function Start-NikkeCapture {
         return
     }
     if (-not $resources -and -not $names.Count) { return }
-    if ($names.Count -and $script:pendingReceipt -and -not (Show-NikkeAckDialog Pending)) { return }
     $log.Activity.Items.Clear()
     foreach ($row in $script:updateLines) { [void]$log.Activity.Items.Add($row) }
     $script:activityLines.Clear()
     $script:captureLogActive = $true
     Clear-NikkeDiagnostics
-    if ($confirmationError) { Add-NikkeActivity $confirmationError }
+    if ($historyError) { Add-NikkeActivity $historyError }
     if ($skipped.Count) { Add-NikkeActivity "本轮按选择跳过 $($skipped.Count) 名妮姬。" }
     try { $script:diagnosticRun = New-NikkeDiagnosticRun $version $names.Count $resources }
     catch { Add-NikkeActivity "无法创建诊断目录。$($_.Exception.GetBaseException().Message)" }
@@ -774,6 +697,7 @@ $captureTimer.Add_Tick({
         Update-NikkeCaptureNotice
         return
     }
+    $failureSummary = ''
     try {
         $output = @($script:captureWorker.EndInvoke($script:capturePending))
         if ($script:captureWorker.Streams.Error.Count) { throw $script:captureWorker.Streams.Error[0] }
@@ -807,6 +731,7 @@ $captureTimer.Add_Tick({
             $ui.CountText.Text = "妮姬 $script:rolesProcessed / $script:rolesRequested · $resourceProgress"
         }
         Add-NikkeActivity $ui.StatusText.Text -Diagnostic
+        $failureSummary = Get-NikkeCaptureFailureSummary $session
     }
     catch {
         $cause = $_.Exception.GetBaseException()
@@ -839,6 +764,9 @@ $captureTimer.Add_Tick({
             if ($dialog.WindowState -eq 'Minimized') { $dialog.WindowState = 'Normal' }
             [void]$dialog.Activate()
         }
+    }
+    if ($failureSummary -and -not $script:closeRequested -and $dialog.IsVisible) {
+        Show-NikkeCaptureFailure $failureSummary
     }
 })
 $ui.StartButton.Add_Click({ Start-NikkeCapture })

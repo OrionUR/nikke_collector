@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory,ParameterSetName='Fields')][string]$FieldArchive,
     [Parameter(Mandatory,ParameterSetName='Readings')][string]$ReadingsArchive,
     [Parameter(Mandatory,ParameterSetName='LegLevels')][string]$LegLevelArchive,
-    [Parameter(Mandatory,ParameterSetName='CoreLevels')][string]$CoreLevelArchive
+    [Parameter(Mandatory,ParameterSetName='CoreLevels')][string]$CoreLevelArchive,
+    [Parameter(Mandatory,ParameterSetName='SkillLevels')][string]$SkillArchive,
+    [Parameter(ParameterSetName='SkillLevels')][string]$EarlierSkillArchive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +47,64 @@ function Use-NikkeDetailEvidence {
         finally { $image.Dispose() }
     }
     finally { $buffer.Dispose(); $stream.Dispose() }
+}
+
+if ($PSCmdlet.ParameterSetName -ceq 'SkillLevels') {
+    $expected = [ordered]@{}
+    for ($id = 1; $id -le 35; $id += 2) { $expected[$id.ToString('00000')] = '10,10,10' }
+    $expected['00025'] = '8,8,8'
+    $expected['00031'] = '8,7,7'
+    $expected['00035'] = '10,10,9'
+    $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $SkillArchive).Path)
+    try {
+        foreach ($id in $expected.Keys) {
+            Use-NikkeDetailEvidence $archive "$id-Read-技能等级-Crop-*-2967x1669.png" {
+                param($image)
+                $actual = (Read-NikkeSkills $image 0) -join ','
+                if ($actual -cne $expected[$id]) { throw "技能样张 $id 应读为 $($expected[$id])，实测 $actual。" }
+                if ($id -ceq '00025') {
+                    # Four adjacent white pixels make a separate glyph-sized speck, but not a digit.
+                    $area = [Drawing.Rectangle]::new(2393,1155,47,23)
+                    $main = [NikkeCollector.Glyphs]::Segment($image,$area,'White')[0].Bounds
+                    $x = if ($main.Left -ge $area.Left + 3) { $area.Left } else { $area.Right - 2 }
+                    foreach ($dx in 0,1) {
+                        foreach ($dy in 0,1) { $image.SetPixel(($x + $dx),($area.Top + $dy),[Drawing.Color]::White) }
+                    }
+                    $raw = [NikkeCollector.Glyphs]::Segment($image,$area,'White')
+                    if ($raw.Count -lt 2 -or ((Read-NikkeSkills $image 0) -join ',') -cne '8,8,8') {
+                        throw '单字 8 旁的独立亮点改变了识别结果。'
+                    }
+                }
+            } -Origin @(2205,1056)
+        }
+    }
+    finally { $archive.Dispose() }
+
+    if ($EarlierSkillArchive) {
+        . (Join-Path $project 'src\AccountResources.ps1')
+        $earlier = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $EarlierSkillArchive).Path)
+        try {
+            $olderSkills = [ordered]@{ '00001' = '10,8,10'; '00003' = '10,10,10' }
+            foreach ($id in $olderSkills.Keys) {
+                Use-NikkeDetailEvidence $earlier "$id-Read-技能等级-Crop-*.png" {
+                    param($image)
+                    $actual = (Read-NikkeSkills $image 0) -join ','
+                    if ($actual -cne $olderSkills[$id]) { throw "较早样张 $id 应读为 $($olderSkills[$id])，实测 $actual。" }
+                } -Origin @(2205,1056)
+            }
+            Use-NikkeDetailEvidence $earlier '*-Read-Outpost-Crop-*.png' {
+                param($image)
+                $actual = Read-NikkeOutpostRates $image
+                if ($actual.credit -ne 1062 -or $actual.battleData -ne 10752 -or $actual.coreDust -ne 106) {
+                    throw "基地读数不符。$($actual.Values -join '/')"
+                }
+            } -Origin @(1315,615)
+        }
+        finally { $earlier.Dispose() }
+        '较早的伊芙、拉毗技能和防御前哨基地原图回归通过。'
+    }
+    '18 张技能诊断图和单字旁独立亮点回归通过。'
+    return
 }
 
 if ($PSCmdlet.ParameterSetName -ceq 'CoreLevels') {

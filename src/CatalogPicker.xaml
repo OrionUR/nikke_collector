@@ -184,7 +184,7 @@
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,10">
-                        <Button x:Name="ClearSelection" DockPanel.Dock="Right" Content="清空" Style="{StaticResource LinkButton}"/>
+                        <Button x:Name="ClearSelection" DockPanel.Dock="Right" Content="取消全部选择" Style="{StaticResource LinkButton}"/>
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="已选妮姬" FontSize="17" FontWeight="SemiBold"/>
                             <TextBlock x:Name="DraftCount" Margin="6,1,0,0" VerticalAlignment="Center"

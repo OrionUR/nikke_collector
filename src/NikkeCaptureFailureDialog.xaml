@@ -1,0 +1,28 @@
+﻿<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="采集识别失败" Width="480" SizeToContent="Height" WindowStartupLocation="CenterOwner"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent"
+        ShowInTaskbar="False" FontFamily="Microsoft YaHei UI" FontSize="14" UseLayoutRounding="True">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="NikkeTheme.xaml"/></ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Margin="16">
+        <Border Padding="23,19" CornerRadius="12" BorderThickness="1"
+                BorderBrush="{StaticResource Line}" Background="{StaticResource Surface}">
+            <Border.Effect><DropShadowEffect BlurRadius="28" ShadowDepth="4" Opacity="0.21" Color="#382820"/></Border.Effect>
+            <StackPanel>
+                <TextBlock Text="本轮有识别失败" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
+                <TextBlock x:Name="FailureSummary" Margin="0,12,0,0"
+                           LineHeight="23" TextWrapping="Wrap" Foreground="{StaticResource Ink}"/>
+                <TextBlock Text="建议生成诊断包并发送给 Orion。" Margin="0,5,0,0"
+                           LineHeight="23" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+                    <Button Content="关闭" IsCancel="True" Width="76" MinHeight="34" Margin="0,0,8,0"/>
+                    <Button x:Name="SaveFailureDiagnostics" Content="生成诊断包" Width="108" MinHeight="34" Style="{StaticResource PrimaryButton}"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

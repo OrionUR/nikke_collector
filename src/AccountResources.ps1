@@ -171,7 +171,7 @@ function Read-NikkeOutpostRates {
     foreach ($entry in @(
         @{ Key = 'credit'; Ink = 'Gold'; Area = @(1377,646,46,29); AdditionalStrengths = @(134,136) },
         @{ Key = 'battleData'; Ink = 'Blue'; Area = @(1514,646,50,29); AdditionalStrengths = @(90,117,118) },
-        @{ Key = 'coreDust'; Ink = 'Red'; Area = @(1514,709,53,29); AdditionalStrengths = @(100) }
+        @{ Key = 'coreDust'; Ink = 'Red'; Area = @(1514,709,53,29); AdditionalStrengths = @(100,113,115) }
     )) {
         $area = [Drawing.Rectangle]::new($entry.Area[0], $entry.Area[1], $entry.Area[2], $entry.Area[3])
         $reads = [Collections.Generic.List[string]]::new()
@@ -269,6 +269,9 @@ function Read-NikkeResourcePageData {
         }
         catch {
             $cause = $_.Exception.GetBaseException()
+            if (-not $Cancellation.IsCancellationRequested -and $cause -isnot [OperationCanceledException]) {
+                $cause.Data['NikkeResourceReadFailure'] = $true
+            }
             if ($script:NikkeCaptureDiagnostics -and -not $Cancellation.IsCancellationRequested -and $cause -isnot [OperationCanceledException]) {
                 $detail = if ($retry -and $first.Message -ne $cause.Message) { "首次读取。$($first.Message)" }
                 $failedRegion = if ($retry -and [object]::ReferenceEquals($evidence,$retry.Frame)) { $Region }
@@ -305,11 +308,11 @@ function Read-NikkeInventoryTab {
             })
             if (-not $tiles.Count) {
                 if ($pass -eq 0) { return $items }
-                throw '滚动物品栏后无法确认物品卡片。'
+                throw [FormatException]::new('滚动物品栏后无法确认物品卡片。')
             }
             $rows = @($tiles | Where-Object { $_.Card.X -eq 132 } | ForEach-Object { ,$_.Signature })
             if ($previousRows.Count -and -not (Test-NikkeInventoryRowsOverlap $previousRows $rows)) {
-                throw '滚动物品栏后没有确认相邻列表的重叠项。'
+                throw [FormatException]::new('滚动物品栏后没有确认相邻列表的重叠项。')
             }
             $viewKey = ($rows | ForEach-Object { [Convert]::ToBase64String($_) }) -join '.'
             if (-not $views.Add($viewKey)) { return $items }

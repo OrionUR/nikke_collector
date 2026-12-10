@@ -4,13 +4,6 @@ using System.IO.Compression;
 
 namespace NikkeCollector
 {
-    public sealed class DataCodeFrame
-    {
-        public string Code { get; internal set; }
-        public string Checksum { get; internal set; }
-        public uint Revision { get; internal set; }
-    }
-
     public sealed class ResourceCodeBox
     {
         public int Code { get; set; }
@@ -130,11 +123,10 @@ namespace NikkeCollector
             }
         }
 
-        public static DataCodeFrame EncodeFrame(int dictionary, uint revision, bool delta, byte[][] records)
+        public static string EncodeCharacters(int dictionary, byte[][] records)
         {
-            if (dictionary < 1 || dictionary > 65535 || revision == uint.MaxValue ||
-                records.Length < 1 || records.Length > 65535)
-                throw new FormatException("数据码的字典、版本或记录数量无效。");
+            if (dictionary < 1 || dictionary > 65535 || records.Length < 1 || records.Length > 65535)
+                throw new FormatException("角色数据码的字典版本或记录数量无效。");
             byte[] payload;
             using (MemoryStream data = new MemoryStream())
             {
@@ -145,12 +137,9 @@ namespace NikkeCollector
             }
             using (MemoryStream header = new MemoryStream())
             {
-                header.WriteByte(delta ? (byte)2 : (byte)0);
+                header.WriteByte(0);
                 WriteVar(header, (uint)dictionary);
-                WriteVar(header, revision);
-                DataCodeFrame frame = PackFrame("NK1.", header.ToArray(), payload);
-                frame.Revision = revision + 1;
-                return frame;
+                return PackFrame("NK2.", header.ToArray(), payload);
             }
         }
 
@@ -189,7 +178,7 @@ namespace NikkeCollector
                     lastCode = box.Code;
                     lastHours = box.ExtendedHours;
                 }
-                return PackFrame("NKR1.", header.ToArray(), payload.ToArray()).Code;
+                return PackFrame("NKR1.", header.ToArray(), payload.ToArray());
             }
         }
 
@@ -198,14 +187,14 @@ namespace NikkeCollector
             if (String.IsNullOrEmpty(characterCode)) return resourceCode ?? String.Empty;
             if (String.IsNullOrEmpty(resourceCode)) return characterCode;
 
-            byte[] characters = ReadTextFrame(characterCode, "NK1.");
+            byte[] characters = ReadTextFrame(characterCode, "NK2.");
             byte[] resources = ReadTextFrame(resourceCode, "NKR1.");
             using (MemoryStream bundle = new MemoryStream())
             {
                 WriteVar(bundle, (uint)characters.Length);
                 bundle.Write(characters, 0, characters.Length);
                 bundle.Write(resources, 0, resources.Length);
-                return EncodeTextFrame("NKB1.", bundle.ToArray());
+                return EncodeTextFrame("NKB2.", bundle.ToArray());
             }
         }
 
@@ -222,7 +211,7 @@ namespace NikkeCollector
             return prefix + Convert.ToBase64String(bytes).TrimEnd('=').Replace('+','-').Replace('/','_');
         }
 
-        private static DataCodeFrame PackFrame(string prefix, byte[] header, byte[] payload)
+        private static string PackFrame(string prefix, byte[] header, byte[] payload)
         {
             byte[] compressed;
             using (MemoryStream storage = new MemoryStream())
@@ -240,11 +229,7 @@ namespace NikkeCollector
                 uint checksum = CalculateCrc(header, payload);
                 frame.Write(wire, 0, wire.Length);
                 WriteLittleEndian(frame, checksum, 4);
-                return new DataCodeFrame
-                {
-                    Code = EncodeTextFrame(prefix, frame.ToArray()),
-                    Checksum = checksum.ToString("x8")
-                };
+                return EncodeTextFrame(prefix, frame.ToArray());
             }
         }
 

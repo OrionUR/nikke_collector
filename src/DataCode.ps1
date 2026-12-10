@@ -2,7 +2,7 @@
     param($Catalog)
     $directory = Join-Path $PSScriptRoot 'data-code'
     $manifest = Get-Content -LiteralPath (Join-Path $directory 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($manifest.protocolVersion -ne 1 -or $manifest.latestDictionaryVersion -lt 1 -or $manifest.latestDictionaryVersion -gt 65535) {
+    if ($manifest.protocolVersion -ne 2 -or $manifest.bundleProtocolVersion -ne 2 -or $manifest.latestDictionaryVersion -lt 1 -or $manifest.latestDictionaryVersion -gt 65535) {
         throw '无法识别内置数据码协议或字典版本。'
     }
     $dictionary = Get-Content -LiteralPath (Join-Path $directory "dictionary-v$($manifest.latestDictionaryVersion).json") -Raw -Encoding UTF8 |
@@ -82,171 +82,98 @@ function ConvertTo-NikkeCodeRecord {
     return [pscustomobject]@{ Number = $number; Encoded = [Convert]::ToBase64String($packed) }
 }
 
-function Read-NikkeCodeState {
+function Read-NikkeCaptureHistory {
     param([string]$Path)
-    $state = [pscustomobject]@{
-        Revision = [uint32]0; Confirmed = @{}; ConfirmedChecksum = ''
-        Issued = @{}; Pending = $null; LatestRecords = @{}; ExcludedRoles = @{}
-        RecoveringRevision = $false; RecoveryRevision = $null
-    }
-    if (-not [IO.File]::Exists($Path)) { return $state }
-    $saved = Import-Clixml -LiteralPath $Path
-    if ($saved.PSObject.Properties['LatestRecords']) {
-        if (-not $saved.PSObject.Properties['ExcludedRoles']) {
-            $saved | Add-Member -NotePropertyName ExcludedRoles -NotePropertyValue @{}
+    if (-not [IO.File]::Exists($Path)) { return @{} }
+    $history = Import-Clixml -LiteralPath $Path -ErrorAction Stop
+    if ($history -isnot [hashtable]) { throw '本地采集记录的格式无效。' }
+    foreach ($entry in $history.Values) {
+        if ($entry.Succeeded -isnot [bool] -or ($entry.Succeeded -and -not $entry.Encoded)) {
+            throw '本地采集记录的内容无效。'
         }
-        if (-not $saved.PSObject.Properties['RecoveryRevision']) {
-            $saved | Add-Member -NotePropertyName RecoveryRevision -NotePropertyValue $null
-            if ($saved.RecoveringRevision -and -not $saved.Confirmed.Count -and $saved.Revision -ne 0) {
-                $saved.Revision = [uint32]0
-                $saved.Pending = $null
-            }
-        }
-        return $saved
     }
-
-    if ($saved.PSObject.Properties['Records']) {
-        # v0.2.1 recorded emitted batches rather than acknowledged batches.
-        $state.LatestRecords = $saved.Records
-        $state.RecoveringRevision = $true
-        return $state
-    }
-    $state.Revision = [uint32]$saved.Revision
-    if ($saved.Confirmed) { $state.Confirmed = $saved.Confirmed }
-    if ($saved.Issued) { $state.Issued = $saved.Issued }
-    $state.Pending = $saved.Pending
-    if ($state.Pending) { $state.Issued[$state.Pending.Checksum] = $state.Pending }
-    foreach ($snapshot in @($saved.Pending.Records, $saved.LastCapture.Records)) {
-        foreach ($key in $snapshot.Keys) { $state.LatestRecords[[string]$key] = $snapshot[$key] }
-    }
-    return $state
+    return $history
 }
 
-function Get-NikkeConfirmedNames {
-    param([string[]]$Names,$Dictionary,$State)
+function Get-NikkeCaptureChoices {
+    param([string[]]$Names,$Dictionary,[hashtable]$History)
+    $choices = @{}
     foreach ($name in $Names) {
         $number = $Dictionary.Roles[(Get-NikkeNameKey $name)]
-        if ($number -and $State.Confirmed.ContainsKey([string]$number)) { $name }
+        if ($number -and $History.ContainsKey([string]$number)) {
+            $choices[$name] = $History[[string]$number].Succeeded
+        }
     }
+    return $choices
 }
 
-function Save-NikkeCodeState {
-    param([string]$Path,$State)
+function Save-NikkeCaptureHistory {
+    param([string]$Path,[hashtable]$History)
     $directory = [IO.Path]::GetDirectoryName($Path)
     [void][IO.Directory]::CreateDirectory($directory)
-    $temporary = Join-Path $directory ("sync-" + [Guid]::NewGuid().ToString('N') + '.tmp')
+    $temporary = Join-Path $directory ("capture-" + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {
-        Export-Clixml -LiteralPath $temporary -InputObject $State -Depth 6
+        Export-Clixml -LiteralPath $temporary -InputObject $History -Depth 6 -ErrorAction Stop
         if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary,$Path,[NullString]::Value) }
         else { [IO.File]::Move($temporary,$Path) }
     }
     finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
 }
 
-function Update-NikkePendingCode {
-    param($State,[int]$DictionaryVersion)
-    $State.Pending = $null
-    $changes = @{}
-    $ordered = [Collections.Generic.List[byte[]]]::new()
-    foreach ($key in ($State.LatestRecords.Keys | Sort-Object { [int]$_ })) {
-        if ($State.ExcludedRoles.ContainsKey($key)) { continue }
-        $record = $State.LatestRecords[$key]
-        if ($record -ceq $State.Confirmed[$key]) { continue }
-        $changes[$key] = $record
-        $ordered.Add([Convert]::FromBase64String($record))
+function New-NikkeCharacterCode {
+    param([string]$HistoryPath,$Records,$Dictionary,[string[]]$FailedNames)
+    $issues = [Collections.Generic.List[string]]::new()
+    $canSave = $true
+    try { $history = Read-NikkeCaptureHistory $HistoryPath }
+    catch {
+        $history = @{}
+        $canSave = $false
+        $issues.Add("无法读取本地采集记录。$($_.Exception.GetBaseException().Message)")
     }
-    if (-not $ordered.Count) { return }
-    $baseRevision = if ($null -ne $State.RecoveryRevision) { $State.RecoveryRevision } else { $State.Revision }
-    $encoded = [NikkeCollector.DataCode]::EncodeFrame(
-        $DictionaryVersion, $baseRevision, ($State.Confirmed.Count -gt 0), $ordered.ToArray()
-    )
-    $issued = $State.Issued[$encoded.Checksum]
-    if ($issued -and $issued.Code -cne $encoded.Code) { throw '两批数据码的回执校验值相同，无法安全区分。' }
-    $State.Pending = [pscustomobject]@{
-        Code = $encoded.Code; Checksum = $encoded.Checksum; Revision = $encoded.Revision; Records = $changes
-    }
-    $State.Issued[$encoded.Checksum] = $State.Pending
-}
 
-function Get-NikkePendingCode {
-    param([string]$Path,[int]$DictionaryVersion)
-    $state = Read-NikkeCodeState $Path
-    if (-not $state.Pending -and $state.LatestRecords.Count) {
-        Update-NikkePendingCode $state $DictionaryVersion
-        if ($state.Pending) { Save-NikkeCodeState $Path $state }
+    $failed = [Collections.Generic.HashSet[string]]::new()
+    foreach ($name in $FailedNames) {
+        $number = $Dictionary.Roles[(Get-NikkeNameKey $name)]
+        if ($number) { [void]$failed.Add([string]$number) }
     }
-    return $state.Pending
-}
-
-function Confirm-NikkeCodeReceipt {
-    param([string]$Path,[string]$Receipt,[int]$DictionaryVersion)
-    $revision = [uint32]0
-    if ($Receipt.Trim() -cnotmatch '^NK1-ACK (?<revision>[0-9]{1,10}) (?<checksum>[0-9a-f]{8})$' -or
-        -not [uint32]::TryParse($Matches.revision, [ref]$revision)) {
-        throw '请粘贴 robot 返回的完整 NK1-ACK 回执。'
-    }
-    $checksum = $Matches.checksum
-    $state = Read-NikkeCodeState $Path
-    if ($revision -eq $state.Revision -and $checksum -ceq $state.ConfirmedChecksum) { return $revision }
-    $batch = $state.Issued[$checksum]
-    if (-not $batch -or $revision -ne $batch.Revision -or
-        (-not $state.RecoveringRevision -and $revision -ne ([long]$state.Revision + 1))) {
-        throw '回执与当前批次的数据码不匹配。'
-    }
-    foreach ($key in $batch.Records.Keys) { $state.Confirmed[$key] = $batch.Records[$key] }
-    $state.Revision = $revision
-    $state.ConfirmedChecksum = $checksum
-    $state.RecoveringRevision = $false
-    $state.RecoveryRevision = $null
-    $state.Issued = @{}
-    Update-NikkePendingCode $state $DictionaryVersion
-    Save-NikkeCodeState $Path $state
-    return $revision
-}
-
-function Restore-NikkeCodeRevision {
-    param([string]$Path,[string]$Reply,[int]$DictionaryVersion)
-    $revision = [uint32]0
-    if ($Reply.Trim() -cnotmatch '^数据码基准不一致，当前导入版本为 (?<revision>[0-9]{1,10})。$' -or
-        -not [uint32]::TryParse($Matches.revision, [ref]$revision) -or $revision -eq [uint32]::MaxValue) {
-        throw '请粘贴 robot 返回的完整版本提示。'
-    }
-    $state = Read-NikkeCodeState $Path
-    if (-not $state.RecoveringRevision -or -not $state.Pending) {
-        throw '请先粘贴该批次已成功录入时的 NK1-ACK 回执。'
-    }
-    if ($state.Pending.Revision -eq ([long]$revision + 1)) { return $state.Pending }
-    $state.RecoveryRevision = $revision
-    $state.Issued = @{}
-    Update-NikkePendingCode $state $DictionaryVersion
-    Save-NikkeCodeState $Path $state
-    return $state.Pending
-}
-
-function New-NikkeCodeBatch {
-    param([string]$Path,$Records,$Dictionary,[string[]]$FailedNames)
-    $state = Read-NikkeCodeState $Path
-    $changedRecords = @{}
-    $issues = @(foreach ($record in $Records) {
+    $current = @{}
+    foreach ($record in $Records) {
+        $key = [string]$Dictionary.Roles[(Get-NikkeNameKey $record.name)]
+        if ($failed.Contains($key)) { continue }
         try {
             $entry = ConvertTo-NikkeCodeRecord $record $Dictionary
-            $key = [string]$entry.Number
-            $confirmed = $state.Confirmed[$key]
-            if ($confirmed -and $confirmed -cne $entry.Encoded) {
-                $changedRecords[$record.name] = [pscustomobject]@{ Before = $confirmed; After = $entry.Encoded }
-            }
-            $state.LatestRecords[$key] = $entry.Encoded
-            $state.ExcludedRoles.Remove($key)
+            $current[$key] = [pscustomobject]@{ Name = $record.name; Encoded = $entry.Encoded }
         }
-        catch { $_.Exception.GetBaseException().Message }
-    })
-    foreach ($name in $FailedNames) {
-        $key = Get-NikkeNameKey $name
-        if ($Dictionary.Roles.ContainsKey($key)) { $state.ExcludedRoles[[string]$Dictionary.Roles[$key]] = $true }
+        catch {
+            $issues.Add($_.Exception.GetBaseException().Message)
+            if ($key) {
+                [void]$failed.Add($key)
+                $current.Remove($key)
+            }
+        }
     }
-    Update-NikkePendingCode $state $Dictionary.Version
-    if ($state.LatestRecords.Count) { Save-NikkeCodeState $Path $state }
-    return [pscustomobject]@{ Frame = $state.Pending; Issues = $issues; ChangedRecords = $changedRecords }
+
+    $changedRecords = @{}
+    $ordered = [Collections.Generic.List[byte[]]]::new()
+    foreach ($key in ($current.Keys | Sort-Object { [int]$_ })) {
+        $record = $current[$key]
+        $before = $history[$key].Encoded
+        if ($before -and $before -cne $record.Encoded) {
+            $changedRecords[$record.Name] = [pscustomobject]@{ Before = $before; After = $record.Encoded }
+        }
+        $ordered.Add([Convert]::FromBase64String($record.Encoded))
+        $history[$key] = [pscustomobject]@{ Succeeded = $true; Encoded = $record.Encoded }
+    }
+    foreach ($key in $failed) {
+        $history[$key] = [pscustomobject]@{ Succeeded = $false; Encoded = $history[$key].Encoded }
+    }
+
+    $code = if ($ordered.Count) { [NikkeCollector.DataCode]::EncodeCharacters($Dictionary.Version,$ordered.ToArray()) } else { '' }
+    if ($canSave -and ($ordered.Count -or $failed.Count)) {
+        try { Save-NikkeCaptureHistory $HistoryPath $history }
+        catch { $issues.Add("无法保存本地采集记录。$($_.Exception.GetBaseException().Message)") }
+    }
+    return [pscustomobject]@{ Code = $code; RecordCount = $ordered.Count; Issues = $issues.ToArray(); ChangedRecords = $changedRecords }
 }
 
 function Read-NikkeResourceDictionary {

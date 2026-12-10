@@ -578,10 +578,36 @@ function Read-NikkeSkills {
     foreach ($area in $script:SkillAreas) {
         $index++
         $rectangle = [Drawing.Rectangle]::new($area[0],($area[1] + $OffsetY),$area[2],$area[3])
-        $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, $rectangle, 'White'))
-        try { $number = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.skills }) }
+        $minHeight = [Math]::Ceiling($rectangle.Height * 0.7)
+        $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, $rectangle, 'White') |
+            Where-Object { $_.Bounds.Height -ge $minHeight })
+        $number = $null
+        try {
+            if ($glyphs.Count -eq 1) {
+                try { $number = Read-NikkeGlyph $glyphs[0] $script:GlyphProfiles.skills }
+                catch {
+                    $sample = $script:GlyphProfiles.skillLargeEight
+                    if ($index -ne 3 -or $glyphs[0].Bounds.Height -lt 19 -or -not $sample -or
+                        [NikkeCollector.Glyphs]::Distance($glyphs[0],$sample.shape,$sample.aspect) -gt 0.06) { throw }
+                    # Keep the fallback separate so the larger 8 cannot compete with a confidently read 9.
+                    $number = '8'
+                }
+            }
+            elseif ($glyphs.Count -eq 2) {
+                $first,$last = $glyphs.Bounds
+                $overlap = [Math]::Min($first.Bottom,$last.Bottom) - [Math]::Max($first.Top,$last.Top)
+                if ($last.Width -ge $last.Height * 0.75 -and
+                    $last.Left - $first.Right -le [Math]::Ceiling($rectangle.Height * 0.4) -and
+                    $overlap -ge [Math]::Min($first.Height,$last.Height) * 0.75 -and
+                    (Read-NikkeGlyph $glyphs[0] $script:GlyphProfiles.skills) -ceq '1') {
+                    $number = '10'
+                }
+            }
+        }
         catch { throw "第 $index 个技能。$($_.Exception.GetBaseException().Message)" }
-        if ($number -notmatch '^(?:[1-9]|10)$') { throw "无法确认第 $index 个技能等级（$number）。" }
+        if ($number -notmatch '^(?:[1-9]|10)$') {
+            throw "无法确认第 $index 个技能等级（有效字形 $($glyphs.Count)，读数 $number）。"
+        }
         [int]$number
     }
 }

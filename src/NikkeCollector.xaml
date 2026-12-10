@@ -71,8 +71,6 @@
                         </DockPanel>
                     </Border>
                     <DockPanel x:Name="CodeLine" DockPanel.Dock="Bottom" Visibility="Collapsed" Margin="18,0,18,16">
-                        <Button x:Name="OpenAckButton" DockPanel.Dock="Right" Content="填写 ACK"
-                                Margin="6,0,0,0" Visibility="Collapsed" Foreground="{StaticResource Accent}"/>
                         <Button x:Name="CopyCodeButton" DockPanel.Dock="Right" Content="复制数据码"
                                 Margin="6,0,0,0" Style="{StaticResource PrimaryButton}"/>
                         <TextBox x:Name="CodeBox" IsReadOnly="True" VerticalContentAlignment="Center"

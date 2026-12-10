@@ -1,4 +1,22 @@
-﻿$script:NikkeResultPartNames = [ordered]@{ '头部'='头'; '身躯'='甲'; '臂部'='手'; '腿部'='脚' }
+﻿function Get-NikkeCaptureFailureSummary {
+    param($Session)
+    if ($Session.Stopped) { return '' }
+
+    $skillCount = 0
+    $otherCount = 0
+    foreach ($skip in $Session.Characters.skipped) {
+        if ($skip.reason -notin @('read_error','unconfirmed')) { continue }
+        if ($skip.detail -clike '技能等级读取失败。*') { $skillCount++ }
+        else { $otherCount++ }
+    }
+    return (@(
+        if ($skillCount) { "$skillCount 名妮姬的技能等级识别失败。" }
+        if ($otherCount) { "$otherCount 名妮姬识别失败。" }
+        if ($Session.ResourceReadFailed) { '资源识别失败。' }
+    ) -join [Environment]::NewLine)
+}
+
+$script:NikkeResultPartNames = [ordered]@{ '头部'='头'; '身躯'='甲'; '臂部'='手'; '腿部'='脚' }
 $script:NikkeResultAffixNames = @{
     '优越代码'='优越'; '攻击力'='攻击'; '最大装弹量'='装弹'; '暴击伤害'='爆伤'; '暴击率'='暴率'
     '蓄力速度'='蓄速'; '蓄力伤害'='蓄伤'; '命中率'='命中'; '防御力'='防御'

@@ -14,7 +14,7 @@
             <Border.Effect><DropShadowEffect BlurRadius="28" ShadowDepth="4" Opacity="0.21" Color="#382820"/></Border.Effect>
             <StackPanel>
                 <TextBlock Text="本轮跳过已采集妮姬" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Ink}"/>
-                <TextBlock Text="这些妮姬的采集数据已通过 ACK 确认。若数据没有变化，可保留勾选以跳过本轮采集。取消勾选即可重采。" Margin="0,11,0,12"
+                <TextBlock Text="勾选表示跳过本轮采集。上次成功的默认勾选，失败的默认重采。" Margin="0,11,0,12"
                            LineHeight="23" TextWrapping="Wrap" Foreground="{StaticResource Muted}"/>
                 <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                     <Button x:Name="CheckAll" Content="全选跳过" Style="{StaticResource LinkButton}" Margin="0,0,10,0"/>

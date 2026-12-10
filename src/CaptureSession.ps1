@@ -12,7 +12,7 @@
     $phases = [ordered]@{}
     if ($Names.Count) { $phases.Characters = '妮姬' }
     if ($Resources) { $phases.Resources = '资源' }
-    $results = [ordered]@{ Characters = $null; Resources = $null; Stopped = $false; Stop = $null; Issues = @() }
+    $results = [ordered]@{ Characters = $null; Resources = $null; ResourceReadFailed = $false; Stopped = $false; Stop = $null; Issues = @() }
     $issues = [Collections.Generic.List[string]]::new()
 
     foreach ($phase in $phases.Keys) {
@@ -62,7 +62,10 @@
                 break
             }
             $issues.Add("${label}采集失败。$($cause.Message)")
-            if ($phase -eq 'Resources') { break }
+            if ($phase -eq 'Resources') {
+                $results.ResourceReadFailed = $cause -is [FormatException] -or [bool]$cause.Data['NikkeResourceReadFailure']
+                break
+            }
         }
     }
     $results.Issues = $issues.ToArray()
