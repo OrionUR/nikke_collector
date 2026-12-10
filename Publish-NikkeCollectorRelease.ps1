@@ -1,5 +1,8 @@
-﻿[CmdletBinding()]
-param([Parameter(Mandatory)][string]$ArchivePath)
+﻿[CmdletBinding(DefaultParameterSetName='Publish')]
+param(
+    [Parameter(Mandatory,ParameterSetName='Publish')][string]$ArchivePath,
+    [Parameter(Mandatory,ParameterSetName='Retention')][switch]$PruneOldReleases
+)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'src\CollectorUpdates.ps1')
@@ -48,6 +51,66 @@ function Read-NikkePublishedRelease {
     if ($json.Trim() -cne 'null') { ConvertFrom-Json -InputObject $json }
 }
 
+function New-NikkeReleaseHeaders {
+    param($Source)
+    $headers = @{ Accept = 'application/json'; 'Cache-Control' = 'no-cache' }
+    if ($Source.Name -ceq 'GitHub') {
+        $headers.Accept = 'application/vnd.github+json'
+        $headers['X-GitHub-Api-Version'] = '2026-03-10'
+    }
+    return $headers
+}
+
+function Read-NikkeFormalReleases {
+    param($Source,[hashtable]$Headers)
+    $tagPattern = '^' + [regex]::Escape($script:NikkeReleasePrefix) + '(?<version>\d+\.\d+\.\d+)$'
+    $formal = @(for ($page = 1; ; $page++) {
+        $batch = Read-NikkePublishedRelease "$($Source.Api)/releases?per_page=100&page=$page" $Headers
+        foreach ($release in $batch) {
+            if ($release.draft -or $release.prerelease -or $release.tag_name -cnotmatch $tagPattern) { continue }
+            $version = $null
+            if (-not [version]::TryParse($Matches.version,[ref]$version)) { throw "正式版 $($release.tag_name) 的版本号无效。" }
+            [pscustomobject]@{ Id = [long]$release.id; Tag = $release.tag_name; Version = $version }
+        }
+        if (@($batch).Count -lt 100) { break }
+    })
+    $distinctIds = @($formal | Where-Object Id -gt 0 | Select-Object -ExpandProperty Id -Unique)
+    $distinctVersions = @($formal | Select-Object -ExpandProperty Version -Unique)
+    if ($distinctIds.Count -ne $formal.Count -or $distinctVersions.Count -ne $formal.Count) {
+        throw '正式发布列表包含重复版本或无效的 Release 编号。'
+    }
+    $formal | Sort-Object Version -Descending
+}
+
+function Remove-NikkeOldReleases {
+    param($Source,[string]$PublishedTag)
+    $headers = New-NikkeReleaseHeaders $Source
+    $headers.Authorization = "Bearer $(Get-NikkePublishToken $Source)"
+    $formal = @(Read-NikkeFormalReleases $Source $headers)
+    if ($PublishedTag -and $PublishedTag -cnotin $formal.Tag) {
+        throw "正式发布列表尚未包含 $PublishedTag，无法执行旧版清理。"
+    }
+
+    $keep = @($formal | Select-Object -First 3)
+    $old = @($formal | Select-Object -Skip 3 | Sort-Object Version)
+    if ($old.Count) {
+        foreach ($release in $old) {
+            $uri = "$($Source.Api)/releases/$($release.Id)"
+            try {
+                $null = Invoke-RestMethod -UseBasicParsing -UserAgent 'NikkeCollector' -Method Delete -Headers $headers -TimeoutSec 20 -Uri $uri
+            }
+            catch { throw "删除 $($release.Tag) 失败。$($_.Exception.GetBaseException().Message)" }
+            "$($Source.Name) 已移除 $($release.Tag) 的 Release。"
+        }
+        $remaining = @(Read-NikkeFormalReleases $Source $headers)
+        $keptIds = @($keep | Where-Object { $_.Id -cin $remaining.Id })
+        if ($remaining.Count -ne $keep.Count -or $keptIds.Count -ne $keep.Count) {
+            throw '清理后的正式版列表与计划保留的版本不一致。'
+        }
+    }
+    "$($Source.Name) 正式版保留 $($keep.Tag -join '、')，此次清理 $($old.Count) 个。"
+}
+
 function Send-NikkeReleaseAsset {
     param($Source,[long]$ReleaseId,$File,[Net.Http.HttpClient]$Client)
     $content = [Net.Http.StreamContent]::new([IO.File]::OpenRead($File.FullName))
@@ -82,11 +145,7 @@ function Send-NikkeReleaseAsset {
 function Publish-NikkeReleaseToSource {
     param($Source,$Archive,$Checksum,[string]$Hash,[string]$Tag,[string]$Title)
     $token = Get-NikkePublishToken $Source
-    $publicHeaders = @{ Accept = 'application/json' }
-    if ($Source.Name -ceq 'GitHub') {
-        $publicHeaders.Accept = 'application/vnd.github+json'
-        $publicHeaders['X-GitHub-Api-Version'] = '2026-03-10'
-    }
+    $publicHeaders = New-NikkeReleaseHeaders $Source
     $headers = $publicHeaders.Clone()
     $headers.Authorization = "Bearer $token"
     $lookup = "$($Source.Api)/releases/tags/$Tag"
@@ -153,46 +212,61 @@ function Publish-NikkeReleaseToSource {
         $null = Invoke-RestMethod -UseBasicParsing -UserAgent 'NikkeCollector' -Method Patch -Headers $headers `
             -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec 20 -Uri "$($Source.Api)/releases/$($release.id)"
     }
-    $publicRelease = Read-NikkePublishedRelease $lookup $publicHeaders
-    if ($publicRelease.prerelease -or $publicRelease.draft -or $publicRelease.name -cne $Title -or
-        $publicRelease.body -cne $release.body -or -not (ConvertTo-NikkeCollectorRelease $Source $publicRelease)) {
-        throw '正式发行版的公开附件验证失败。'
+    $publicLookup = $lookup
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        $publicRelease = Read-NikkePublishedRelease $publicLookup $publicHeaders
+        if ($publicRelease.tag_name -ceq $Tag -and -not $publicRelease.prerelease -and -not $publicRelease.draft -and
+            $publicRelease.name -ceq $Title -and $publicRelease.body -ceq $release.body -and
+            (ConvertTo-NikkeCollectorRelease $Source $publicRelease)) {
+            return "$($Source.Web)/releases/tag/$Tag"
+        }
+        if ($attempt -lt 4) {
+            Start-Sleep -Seconds 2
+            $publicLookup = "$($lookup)?verify=$([Guid]::NewGuid().ToString('N'))"
+        }
     }
-    "$($Source.Web)/releases/tag/$Tag"
+    throw '正式发行版的公开附件验证失败。'
 }
 
-$archive = Get-Item -LiteralPath $ArchivePath
-if ($archive.PSIsContainer -or $archive.Name -cnotmatch '^NikkeCollector-v(?<version>\d+\.\d+\.\d+)-win-x64\.zip$') {
-    throw '请选择 Build-NikkeCollectorRelease.ps1 生成的 Windows x64 ZIP。'
-}
-$version = [version]$Matches.version
-$tag = "$script:NikkeReleasePrefix$version"
-$title = "NIKKE 采集器 v$version"
-$checksum = Get-Item -LiteralPath "$($archive.FullName).sha256"
-$hash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
-$checksumText = [IO.File]::ReadAllText($checksum.FullName).Trim()
-if ($checksumText -cnotmatch '^(?<hash>[a-f0-9A-F]{64})\s+\*?(?<file>[^\r\n]+)$' -or
-    $Matches.file -cne $archive.Name -or $Matches.hash -ine $hash) {
-    throw '程序包与本地 SHA-256 文件不匹配。'
-}
-
-$tagRef = "refs/tags/$tag"
-$commit = git -C $PSScriptRoot rev-parse --verify ($tagRef + '^{commit}')
-if ($LASTEXITCODE -ne 0) { throw "找不到本地发布标签 $tag。" }
-$head = git -C $PSScriptRoot rev-parse --verify HEAD
-if ($LASTEXITCODE -ne 0 -or $head -cne $commit) { throw "当前检出需与 $tag 指向同一个提交。" }
-
-$pushed = [Collections.Generic.List[object]]::new()
 $failures = [Collections.Generic.List[string]]::new()
-foreach ($source in $script:NikkeReleaseSources.Values) {
-    try {
-        Sync-NikkeReleaseRefs $source $commit $tagRef
-        $pushed.Add($source)
+$tag = $null
+$ready = $script:NikkeReleaseSources.Values
+if (-not $PruneOldReleases) {
+    $archive = Get-Item -LiteralPath $ArchivePath
+    if ($archive.PSIsContainer -or $archive.Name -cnotmatch '^NikkeCollector-v(?<version>\d+\.\d+\.\d+)-win-x64\.zip$') {
+        throw '请选择 Build-NikkeCollectorRelease.ps1 生成的 Windows x64 ZIP。'
     }
-    catch { $failures.Add("$($source.Name) $($_.Exception.GetBaseException().Message)") }
+    $version = [version]$Matches.version
+    $tag = "$script:NikkeReleasePrefix$version"
+    $title = "NIKKE 采集器 v$version"
+    $checksum = Get-Item -LiteralPath "$($archive.FullName).sha256"
+    $hash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
+    $checksumText = [IO.File]::ReadAllText($checksum.FullName).Trim()
+    if ($checksumText -cnotmatch '^(?<hash>[a-f0-9A-F]{64})\s+\*?(?<file>[^\r\n]+)$' -or
+        $Matches.file -cne $archive.Name -or $Matches.hash -ine $hash) {
+        throw '程序包与本地 SHA-256 文件不匹配。'
+    }
+
+    $tagRef = "refs/tags/$tag"
+    $commit = git -C $PSScriptRoot rev-parse --verify ($tagRef + '^{commit}')
+    if ($LASTEXITCODE -ne 0) { throw "找不到本地发布标签 $tag。" }
+    $head = git -C $PSScriptRoot rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0 -or $head -cne $commit) { throw "当前检出需与 $tag 指向同一个提交。" }
+
+    $ready = [Collections.Generic.List[object]]::new()
+    foreach ($source in $script:NikkeReleaseSources.Values) {
+        try {
+            Sync-NikkeReleaseRefs $source $commit $tagRef
+            $ready.Add($source)
+        }
+        catch { $failures.Add("$($source.Name) $($_.Exception.GetBaseException().Message)") }
+    }
 }
-foreach ($source in $pushed) {
-    try { Publish-NikkeReleaseToSource $source $archive $checksum $hash $tag $title }
+foreach ($source in $ready) {
+    try {
+        if ($tag) { Publish-NikkeReleaseToSource $source $archive $checksum $hash $tag $title }
+        Remove-NikkeOldReleases $source -PublishedTag $tag
+    }
     catch { $failures.Add("$($source.Name) $($_.Exception.GetBaseException().Message)") }
 }
 if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }

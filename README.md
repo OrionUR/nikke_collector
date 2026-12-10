@@ -25,4 +25,4 @@ Expand-Archive -LiteralPath "$work\catalog.zip" -DestinationPath $work
 .\Publish-NikkeCollectorRelease.ps1 -ArchivePath "$output\NikkeCollector-$($tag.Substring('collector-'.Length))-win-x64.zip"
 ```
 
-发布脚本推送同一提交和标签到 Gitee 与 GitHub。每个平台都先上传同一份 ZIP 和 SHA-256 文件，再匿名下载校验并转为正式版。某个平台中断时，可用原来的 ZIP 重新运行发布脚本。
+发布脚本推送同一提交和标签到 Gitee 与 GitHub。每个平台都先上传同一份 ZIP 和 SHA-256 文件，再匿名下载校验并转为正式版。随后按版本号保留最新 3 个正式 Release，清理更早版本的 Release 及其附件。某个平台中断时，可用原来的 ZIP 重新运行发布脚本。
