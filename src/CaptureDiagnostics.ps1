@@ -60,6 +60,7 @@ function Complete-NikkeDiagnosticScope {
     try {
         if (-not $Failure) { return }
         $detail = if ($failed) { $failed.Detail }
+        $layout = ''
         $location = ''
         $files = [Collections.Generic.List[string]]::new()
         $saveError = ''
@@ -68,6 +69,12 @@ function Complete-NikkeDiagnosticScope {
             $crop = $false
             if ($original) {
                 [void][IO.Directory]::CreateDirectory($State.Directory)
+                $client = $original.Client
+                $viewport = $original.Source.Viewport
+                if ($viewport -and [Math]::Abs([long]$client.Width * 9 - [long]$client.Height * 16) -gt 16) {
+                    $layout = '游戏客户区 {0}×{1}，有效画面 x={2}, y={3}, w={4}, h={5}。' -f
+                        $client.Width,$client.Height,($viewport.X - $client.X),($viewport.Y - $client.Y),$viewport.Width,$viewport.Height
+                }
                 $region = $original.Region
                 $bounds = [Drawing.Rectangle]::new(0,0,$original.Image.Width,$original.Image.Height)
                 $crop = $failed -and $region.Width -gt 0 -and $region.Height -gt 0 -and $bounds.Contains($region)
@@ -112,7 +119,7 @@ function Complete-NikkeDiagnosticScope {
         }
         catch { $saveError = "保存截图失败。$($_.Exception.GetBaseException().Message)" }
         $photos = if ($files.Count) { "截图 $($files -join '、')。" }
-        $message = (@($State.Subject,$Failure,$detail,$location,$photos,$saveError) | Where-Object { $_ }) -join ' '
+        $message = (@($State.Subject,$Failure,$detail,$layout,$location,$photos,$saveError) | Where-Object { $_ }) -join ' '
         Write-Information -Tags 'NikkeDiagnostic' -MessageData $message -InformationAction Continue
     }
     finally {

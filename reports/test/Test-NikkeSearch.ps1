@@ -1,6 +1,7 @@
 ﻿$ErrorActionPreference = 'Stop'
 $project = Split-Path (Split-Path $PSScriptRoot)
 Add-Type -AssemblyName System.Drawing
+Add-Type -Path (Join-Path $project 'src\CapturePause.cs')
 Add-Type -TypeDefinition @'
 using System;
 using System.Diagnostics;
@@ -10,6 +11,7 @@ namespace NikkeCollector
 {
     public sealed class SearchTestFrame : IDisposable
     {
+        public readonly IntPtr Window = new IntPtr(1);
         public string Image { get; private set; }
         public SearchTestFrame(string text) { Image = text; Desktop.Frames++; }
         public void Dispose() { Desktop.Disposed++; }
@@ -23,6 +25,7 @@ namespace NikkeCollector
         public static int ReloadFailures;
         public static int Clicks, Clears, Attempts, Frames, Disposed;
         public static int Typed, Pasted;
+        public static volatile int Foreground;
         public static bool ReplaceWithQuestion, PasteUnavailable;
         public static Stopwatch ClearDelay;
         public static CancellationTokenSource StopAfterClear;
@@ -35,10 +38,15 @@ namespace NikkeCollector
             ReloadFailures = failures;
             Clicks = Clears = Attempts = Frames = Disposed = 0;
             Typed = Pasted = 0;
+            Foreground = 1;
             ReplaceWithQuestion = PasteUnavailable = false;
             ClearDelay = null;
             StopAfterClear = null;
         }
+
+        public static IntPtr ForegroundGame() { return new IntPtr(Foreground); }
+        public static string ForegroundProcessName() { return "Browser"; }
+        public static SearchTestFrame Capture(IntPtr window) { return new SearchTestFrame(Input); }
 
         public static void Click(SearchTestFrame frame, int x, int y)
         {
@@ -100,6 +108,11 @@ function Test-NikkeSearchText {
     param($Image,$Text,[ref]$Observed)
     if ($Observed) { $Observed.Value = $Image }
     $Image -ceq $Text
+}
+
+function Test-NikkeResumeFrame {
+    param($Page,$Frame)
+    $Page.Frame.Window -eq $Frame.Window -and $Page.Frame.Image -ceq $Frame.Image
 }
 
 function Write-NikkeDiagnosticFrame {
@@ -170,6 +183,43 @@ if (-not $stopped -or [NikkeCollector.Desktop]::Attempts -ne 0) {
     throw '清空后等待期间没有响应 F8。'
 }
 
+[NikkeCollector.Desktop]::Reset(0,'白鹤',$hint,$target)
+$script:NikkeCapturePause = [NikkeCollector.CapturePause]::new()
+$stop = [Threading.CancellationTokenSource]::new(6500)
+$observer = [PowerShell]::Create()
+try {
+    $pending = $observer.AddScript({
+        param($Pause,$Cancellation)
+        $ErrorActionPreference = 'Stop'
+        while ([NikkeCollector.Desktop]::ClearDelay.ElapsedMilliseconds -lt 220) {
+            [void]$Cancellation.WaitHandle.WaitOne(20)
+            $Cancellation.ThrowIfCancellationRequested()
+        }
+        [NikkeCollector.Desktop]::Foreground = 0
+        while ($Pause.State -ne 'Paused') {
+            [void]$Cancellation.WaitHandle.WaitOne(20)
+            $Cancellation.ThrowIfCancellationRequested()
+        }
+        $null = $Cancellation.WaitHandle.WaitOne(500)
+        if ([NikkeCollector.Desktop]::Attempts) { throw '搜索框暂停时仍尝试输入。' }
+        [NikkeCollector.Desktop]::Foreground = 1
+        $Pause.Toggle()
+    }.ToString()).AddArgument($script:NikkeCapturePause).AddArgument($stop.Token).BeginInvoke()
+    Submit-NikkeSearch $window $target $stop.Token
+    [void]$observer.EndInvoke($pending)
+    if ($observer.Streams.Error.Count -or [NikkeCollector.Desktop]::Attempts -ne 1 -or
+        [NikkeCollector.Desktop]::Clicks -ne 1 -or [NikkeCollector.Desktop]::ClearDelay.ElapsedMilliseconds -lt 2500 -or
+        [NikkeCollector.Desktop]::Frames -ne [NikkeCollector.Desktop]::Disposed) {
+        throw '搜索框清空后的等待未能暂停并正常继续。'
+    }
+}
+finally {
+    $stop.Cancel()
+    $observer.Dispose()
+    $stop.Dispose()
+    $script:NikkeCapturePause = $null
+}
+
 [NikkeCollector.Desktop]::Reset(0,$hint,$hint,$target)
 [NikkeCollector.Desktop]::ReplaceWithQuestion = $true
 $script:NikkeSearchPreferPaste = $false
@@ -210,4 +260,4 @@ if (-not $cancelled -or [NikkeCollector.Desktop]::Clicks -ne 0 -or [NikkeCollect
     throw '输入问号后停止应保存异常诊断，禁止提交搜索并释放截图。'
 }
 
-'搜索验证通过，覆盖清空后等待、F8 和取消、限次重试、问号切换 Unicode 粘贴、粘贴不可用和手动停止保留证据。'
+'搜索验证通过，覆盖清空后等待与失焦恢复、F8 和取消、限次重试、问号切换 Unicode 粘贴、粘贴不可用和手动停止保留证据。'

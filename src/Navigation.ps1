@@ -151,6 +151,7 @@ function Get-NikkePage {
             }
         }
         { $_ -in @('Equipment','Skills') } {
+            $expectedTab = if ($Expected -eq 'Equipment') { '装备' } else { '技能' }
             $titleStyles = @(
                 @{ Area = @(3,30,118,40); Scale = 2; Ink = 'Original' }
                 @{ Area = @(3,30,118,40); Scale = 3; Ink = 'Light' }
@@ -165,12 +166,13 @@ function Get-NikkePage {
             }
             if (-not $titleConfirmed) {
                 if ($null -ne $FailureDetail) {
-                    $FailureDetail.Value = "详情辅助标题与「详细信息」的匹配不足 50%。OCR $($titleReads -join ' / ')。"
+                    $collectionTitle = $titleReads | Where-Object { $_ -cin @('「收藏品」','「珍藏品」') } | Select-Object -First 1
+                    $FailureDetail.Value = if ($collectionTitle) { "等待「$expectedTab」时看到${collectionTitle}页标题。" }
+                        else { "详情辅助标题与「详细信息」的匹配不足 50%。OCR $($titleReads -join ' / ')。" }
                 }
                 return
             }
 
-            $expectedTab = if ($Expected -eq 'Equipment') { '装备' } else { '技能' }
             $tabReads = [Collections.Generic.List[string]]::new()
             $tabConfirmed = $false
             foreach ($offsetY in @(0,-50)) {
@@ -265,7 +267,8 @@ function Wait-NikkePage {
         [switch]$Stable,
         [switch]$Quick,
         [double]$TimeoutSeconds = 9,
-        [switch]$NoDiagnostic
+        [switch]$NoDiagnostic,
+        $ResumeFrom
     )
     $limit = if ($Quick) { 2.4 } else { $TimeoutSeconds }
     $timeout = Start-NikkeCaptureClock
@@ -273,14 +276,44 @@ function Wait-NikkePage {
     $recordFailure = $script:NikkeCaptureDiagnostics -and -not $NoDiagnostic -and (-not $Quick -or $Expected -ne 'Search')
     $lastFrame = $null
     $failureDetail = $null
+    $blocker = $null
+    $detailTabArea = if ($Expected -in @('Equipment','Skills')) { [Drawing.Rectangle]::new(2141,879,119,84) }
+    $canResume = {
+        param($resumeFrame)
+        if ($ResumeFrom -and -not (Test-NikkeFrameGeometry $resumeFrame $ResumeFrom.Frame)) { return $false }
+        if ($detailTabArea -and [NikkeCollector.Desktop]::FindWindowObstruction($resumeFrame,$detailTabArea)) { return $false }
+        if ($ResumeFrom -and $Expected -ceq $ResumeFrom.Page) {
+            return Test-NikkeResumeFrame $ResumeFrom $resumeFrame
+        }
+        $page = Get-NikkePage $resumeFrame.Image $Expected
+        if ($page -and (-not $Part -or $page.Part -ceq $Part) -and
+            (-not $SameRole -or [NikkeCollector.Raster]::SameRoleShape($page.Signature,$SameRole)) -and
+            (-not $PreviousRole -or -not [NikkeCollector.Raster]::SameRoleShape($page.Signature,$PreviousRole))) {
+            return $true
+        }
+        if ($ResumeFrom -and (Test-NikkeResumeFrame $ResumeFrom $resumeFrame)) { return $true }
+        # A confirmed Collection screen can be left through its Back button by role recovery.
+        return ($Expected -ceq 'Skills' -and $ResumeFrom.Page -ceq 'Equipment' -and
+            [bool](Get-NikkePage $resumeFrame.Image 'Collection'))
+    }
     try {
         do {
             Assert-NikkeRunning $Cancellation
-            $frame = [NikkeCollector.Desktop]::Capture($Window)
+            $frame = Get-NikkeCaptureFrame $Window $Cancellation $canResume
             $accepted = $false
             try {
                 $failureDetail = $null
-                $observation = Get-NikkePage $frame.Image $Expected -FailureDetail ([ref]$failureDetail)
+                $previousBlocker = $blocker
+                $blocker = if ($detailTabArea) { [NikkeCollector.Desktop]::FindWindowObstruction($frame,$detailTabArea) }
+                $observation = if ($blocker) {
+                    $candidateSignature = $null
+                    $failureDetail = "NIKKE 右侧识别区域被「$blocker」遮挡。请移开遮挡窗口。"
+                    if (-not $NoDiagnostic -and $blocker -cne $previousBlocker) {
+                        Write-Information -MessageData $failureDetail -InformationAction Continue
+                    }
+                } else {
+                    Get-NikkePage $frame.Image $Expected -FailureDetail ([ref]$failureDetail)
+                }
                 if ($null -ne $observation) {
                     if ($Part -and $observation.Part -cne $Part) {
                         throw "打开了 $($observation.Part) 装备，预期为 $Part。"
@@ -335,7 +368,7 @@ function Wait-NikkePage {
     }
     catch {
         if ($lastFrame -and $_.Exception.GetBaseException() -isnot [OperationCanceledException]) {
-            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $lastFrame "Error-$Expected" -Failure
+            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $lastFrame "Error-$Expected" -Failure -Detail $failureDetail
         }
         throw
     }
@@ -357,6 +390,7 @@ function Wait-NikkePage {
         InventoryDetail = '物品详情弹窗'
         Outpost = '防御前哨基地'
     }
+    if ($blocker) { throw "等待 $($description[$Expected]) 超时。$failureDetail" }
     throw "等待 $($description[$Expected]) 超时。保留当前画面并停止点击。"
 }
 
@@ -375,17 +409,18 @@ function Move-NikkePage {
         Window = $window; Expected = $To; Cancellation = $Cancellation
         Part = $Part; SameRole = $SameRole; PreviousRole = $PreviousRole
         Stable = ($To -eq 'Equipment' -and ($PreviousRole -or $From.Page -in @('List','PlainList','Search')))
+        ResumeFrom = $From
     }
     $attempts = if ($PreviousRole) { 1 } else { 2 }
     for ($attempt = 0; $attempt -lt $attempts; $attempt++) {
-        $current = Wait-NikkePage $window $From.Page $Cancellation -Part $From.Part -SameRole $From.Signature -Quick
+        $current = Wait-NikkePage $window $From.Page $Cancellation -Part $From.Part -SameRole $From.Signature -Quick -ResumeFrom $From
         if ($null -eq $current) {
             if ($attempt -eq 0) { throw "点击前无法确认页面（预期 $($From.Page)）。" }
             break
         }
         try {
-            if ($current.Frame.Client -ne $From.Frame.Client) {
-                throw '游戏窗口位置或尺寸在点击前发生了变化。'
+            if (-not (Test-NikkeFrameGeometry $current.Frame $From.Frame)) {
+                throw '游戏窗口位置、尺寸或有效画面在点击前发生了变化。'
             }
             $clickY = if ($current.Page -in @('Gear','InventoryDetail')) { $current.CloseY } else { $Point[1] }
             Invoke-NikkeInput $current $Cancellation {
@@ -412,6 +447,9 @@ function Move-NikkePage {
 function Wait-NikkeForegroundGame {
     param([Threading.CancellationToken]$Cancellation)
     [NikkeCollector.Desktop]::UsePhysicalPixels()
+    if ($script:NikkeCapturePause -and $script:NikkeCapturePause.Window -ne [IntPtr]::Zero) {
+        return $script:NikkeCapturePause.Window
+    }
     $start = [Diagnostics.Stopwatch]::StartNew()
     while (($window = [NikkeCollector.Desktop]::ForegroundGame()) -eq [IntPtr]::Zero) {
         Assert-NikkeRunning $Cancellation
@@ -420,6 +458,7 @@ function Wait-NikkeForegroundGame {
         }
         Start-Sleep -Milliseconds 200
     }
+    if ($script:NikkeCapturePause) { $script:NikkeCapturePause.TrackWindow($window) }
     return $window
 }
 
@@ -508,22 +547,48 @@ function Invoke-NikkeRoleSequence {
     }
 }
 
-function Restore-NikkeRoleEquipment {
-    param($Detail, [Threading.CancellationToken]$Cancellation)
-    $wait = @{
-        Window = $Detail.Frame.Window; SameRole = $Detail.Signature; Cancellation = $Cancellation
-        Quick = $true; NoDiagnostic = $true
-    }
-    $equipment = Wait-NikkePage @wait -Expected 'Equipment'
-    if ($equipment) { return $equipment }
-    $skills = Wait-NikkePage @wait -Expected 'Skills'
-    if (-not $skills) { return }
-    try {
-        if ($skills.Frame.Client -eq $Detail.Frame.Client) {
-            Move-NikkePage $skills @(2088,(980 + $skills.OffsetY)) 'Equipment' $Cancellation -SameRole $Detail.Signature
+function Get-NikkeRoleRecoveryPage {
+    param($Frame, $Detail)
+    if (-not (Test-NikkeFrameGeometry $Frame $Detail.Frame)) { return }
+    $area = [Drawing.Rectangle]::new(2141,879,119,84)
+    if (-not [NikkeCollector.Desktop]::FindWindowObstruction($Frame,$area)) {
+        foreach ($expected in 'Equipment','Skills') {
+            $page = Get-NikkePage $Frame.Image $expected
+            if ($page -and [NikkeCollector.Raster]::SameRoleShape($page.Signature,$Detail.Signature)) { return $page }
         }
     }
-    finally { $skills.Frame.Dispose() }
+    return Get-NikkePage $Frame.Image 'Collection'
+}
+
+function Restore-NikkeRoleEquipment {
+    param($Detail, [Threading.CancellationToken]$Cancellation)
+    $window = $Detail.Frame.Window
+    $watch = Start-NikkeCaptureClock
+    do {
+        $frame = Get-NikkeCaptureFrame $window $Cancellation {
+            param($resumeFrame)
+            [bool](Get-NikkeRoleRecoveryPage $resumeFrame $Detail)
+        }
+        $keepFrame = $false
+        try {
+            $page = Get-NikkeRoleRecoveryPage $frame $Detail
+            if ($page) {
+                $page | Add-Member -NotePropertyName Frame -NotePropertyValue $frame
+                if ($page.Page -ceq 'Equipment') {
+                    $keepFrame = $true
+                    return $page
+                }
+                $back = if ($page.Page -ceq 'Collection') { @(103,1358) } else { @(2088,(980 + $page.OffsetY)) }
+                $restored = Move-NikkePage $page $back 'Equipment' $Cancellation -SameRole $Detail.Signature
+                Write-Information -Tags 'NikkeDiagnostic' -MessageData (
+                    "已从 $($page.Page) 返回原角色的装备页。"
+                ) -InformationAction Continue
+                return $restored
+            }
+        }
+        finally { if (-not $keepFrame) { $frame.Dispose() } }
+        [void]$Cancellation.WaitHandle.WaitOne(180)
+    } while ($watch.Elapsed.TotalSeconds -lt 2.4)
 }
 
 function Invoke-NikkeRolePages {
@@ -559,7 +624,7 @@ function Invoke-NikkeRolePages {
             if ($OnRole -and $gear.RowsY.Count) {
                 # A second settled frame is available if a stroke is lost to the game's anti-aliasing.
                 Start-Sleep -Milliseconds 140
-                $alternate = Wait-NikkePage $window 'Gear' $Cancellation -Part $part
+                $alternate = Wait-NikkePage $window 'Gear' $Cancellation -Part $part -ResumeFrom $gear
                 $owned.Add($alternate.Frame)
                 if ([Math]::Abs($gear.RowsY[0] - $alternate.RowsY[0]) -gt 4) { throw '装备弹窗的布局在采集时发生了变化。' }
                 $gear | Add-Member -NotePropertyName AlternateFrame -NotePropertyValue $alternate.Frame
@@ -579,7 +644,7 @@ function Invoke-NikkeRolePages {
             if ($OnFrame) { & $OnFrame $index 'Collection' $role.Collection.Frame.Image $role.Collection }
             if ($OnRole) {
                 Start-Sleep -Milliseconds 180
-                $alternate = Wait-NikkePage $window 'Collection' $Cancellation
+                $alternate = Wait-NikkePage $window 'Collection' $Cancellation -ResumeFrom $role.Collection
                 $owned.Add($alternate.Frame)
                 $role.Collection | Add-Member -NotePropertyName AlternateFrame -NotePropertyValue $alternate.Frame
                 $role.Collection | Add-Member -NotePropertyName AlternateBadge -NotePropertyValue $alternate.CollectionBadge

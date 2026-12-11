@@ -16,13 +16,21 @@ namespace NikkeCollector
     {
         public readonly IntPtr Window;
         public readonly Rectangle Client;
+        public readonly Rectangle Viewport;
         public readonly Bitmap Image;
 
-        internal WindowFrame(IntPtr window, Rectangle client, Bitmap image)
+        internal WindowFrame(IntPtr window, Rectangle client, Rectangle viewport, Bitmap image)
         {
             Window = window;
             Client = client;
+            Viewport = viewport;
             Image = image;
+        }
+
+        internal Point ReferencePoint(int x, int y)
+        {
+            return new Point(Viewport.X + (int)((long)x * Viewport.Width / Desktop.ReferenceWidth),
+                Viewport.Y + (int)((long)y * Viewport.Height / Desktop.ReferenceHeight));
         }
 
         public void Dispose()
@@ -88,17 +96,25 @@ namespace NikkeCollector
             SetWindowLong(window, ExtendedWindowStyle, style | TransparentToInput | NoActivation);
         }
 
-        public static bool PlaceCaptureNotice(IntPtr window)
+        public static bool PlaceCaptureNotice(IntPtr window, IntPtr game, bool keepVisible)
         {
-            IntPtr game = ForegroundGame();
             NativeRect notice;
             if (game == IntPtr.Zero || !GetWindowRect(window, out notice))
                 return false;
 
-            Rectangle client;
-            try { client = GetGameClient(game); }
-            catch (InvalidOperationException) { return false; }
-            catch (Win32Exception) { return false; }
+            Rectangle client = Rectangle.Empty;
+            if (GetForegroundWindow() == game)
+            {
+                try { client = GetGameClient(game); }
+                catch (InvalidOperationException) { }
+                catch (Win32Exception) { }
+            }
+            if (client.Width <= 0 || client.Height <= 0)
+            {
+                if (!keepVisible)
+                    return false;
+                client = Screen.FromHandle(game).WorkingArea;
+            }
 
             int width = notice.Right - notice.Left;
             int left = Math.Max(client.Left, client.Right - width - 16);
@@ -121,7 +137,15 @@ namespace NikkeCollector
             }, IntPtr.Zero);
             if (candidates.Count != 1)
                 return false;
-            IntPtr target = candidates[0];
+            return BringGameToFront(candidates[0]);
+        }
+
+        public static bool BringGameToFront(IntPtr target)
+        {
+            if (!String.Equals(ProcessName(target), "nikke", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (target == GetForegroundWindow())
+                return true;
             if (IsIconic(target))
                 ShowWindowAsync(target, 9);
             return SetForegroundWindow(target);
@@ -130,8 +154,9 @@ namespace NikkeCollector
         public static WindowFrame Capture(IntPtr window)
         {
             Rectangle client = GetGameClient(window);
-            if (Math.Abs(client.Width * 9 - client.Height * 16) > 16)
-                throw new InvalidOperationException(String.Format("游戏内容区为 {0}×{1}，当前采集需要 16:9 横屏布局。", client.Width, client.Height));
+            if (!SupportsClientSize(client.Size))
+                throw new InvalidOperationException(String.Format(
+                    "游戏内容区为 {0}×{1}，当前采集支持 16:9 和 16:10 横屏布局。", client.Width, client.Height));
             Bitmap bitmap = new Bitmap(client.Width, client.Height, PixelFormat.Format32bppRgb);
             try
             {
@@ -139,35 +164,103 @@ namespace NikkeCollector
                     graphics.CopyFromScreen(client.Location, Point.Empty, client.Size, CopyPixelOperation.SourceCopy);
                 if (GetGameClient(window) != client)
                     throw new InvalidOperationException("The NIKKE window moved during capture.");
-                if (client.Width == ReferenceWidth && client.Height == ReferenceHeight)
-                    return new WindowFrame(window, client, bitmap);
-
-                Bitmap scaled = new Bitmap(ReferenceWidth, ReferenceHeight, PixelFormat.Format32bppRgb);
-                try
-                {
-                    using (Graphics graphics = Graphics.FromImage(scaled))
-                    using (ImageAttributes attributes = new ImageAttributes())
-                    {
-                        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        attributes.SetWrapMode(WrapMode.TileFlipXY);
-                        graphics.DrawImage(bitmap, new Rectangle(0, 0, ReferenceWidth, ReferenceHeight),
-                            0, 0, client.Width, client.Height, GraphicsUnit.Pixel, attributes);
-                    }
+                WindowFrame frame = NormalizeFrame(window, client, bitmap);
+                if (frame.Image == bitmap)
+                    bitmap = null;
+                return frame;
+            }
+            finally
+            {
+                if (bitmap != null)
                     bitmap.Dispose();
-                    return new WindowFrame(window, client, scaled);
-                }
-                catch
+            }
+        }
+
+        internal static bool SupportsClientSize(Size size)
+        {
+            return size.Width > 0 && size.Height > 0 &&
+                (MatchesAspect(size, 9) || MatchesAspect(size, 10));
+        }
+
+        private static bool MatchesAspect(Size size, int heightRatio)
+        {
+            return Math.Abs((long)size.Width * heightRatio - (long)size.Height * 16) <= 16;
+        }
+
+        internal static WindowFrame NormalizeFrame(IntPtr window, Rectangle client, Bitmap bitmap)
+        {
+            Rectangle source = new Rectangle(Point.Empty, bitmap.Size);
+            if (MatchesAspect(bitmap.Size, 10))
+            {
+                int contentHeight = (int)Math.Round(bitmap.Width * (double)ReferenceHeight / ReferenceWidth);
+                int top = (bitmap.Height - contentHeight) / 2;
+                int bottom = top + contentHeight;
+                if (top >= 4 && bitmap.Height - bottom >= 4 &&
+                    HasHorizontalBars(bitmap, top, bottom))
+                    source = new Rectangle(0, top, bitmap.Width, contentHeight);
+            }
+
+            Rectangle viewport = source;
+            viewport.Offset(client.Location);
+            if (source.Size == new Size(ReferenceWidth, ReferenceHeight))
+            {
+                Bitmap image = source.Size == bitmap.Size ? bitmap : bitmap.Clone(source, PixelFormat.Format32bppRgb);
+                return new WindowFrame(window, client, viewport, image);
+            }
+
+            Bitmap scaled = new Bitmap(ReferenceWidth, ReferenceHeight, PixelFormat.Format32bppRgb);
+            try
+            {
+                using (Graphics graphics = Graphics.FromImage(scaled))
+                using (ImageAttributes attributes = new ImageAttributes())
                 {
-                    scaled.Dispose();
-                    throw;
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    attributes.SetWrapMode(WrapMode.TileFlipXY);
+                    graphics.DrawImage(bitmap, new Rectangle(0, 0, ReferenceWidth, ReferenceHeight),
+                        source.X, source.Y, source.Width, source.Height, GraphicsUnit.Pixel, attributes);
                 }
+                return new WindowFrame(window, client, viewport, scaled);
             }
             catch
             {
-                bitmap.Dispose();
+                scaled.Dispose();
                 throw;
             }
+        }
+
+        private static bool HasHorizontalBars(Bitmap bitmap, int top, int bottom)
+        {
+            // Keep the top samples clear of the floating capture notice.
+            if (!IsBlackBand(bitmap, 0, top, bitmap.Width / 2) ||
+                !IsBlackBand(bitmap, bottom, bitmap.Height - bottom, bitmap.Width))
+                return false;
+
+            // The artwork can be dark near both edges. Check farther inside for a visible page.
+            for (int row = 1; row <= 3; row++)
+                if (HasVisiblePixels(bitmap, top + (bottom - top) * row / 4, bitmap.Width))
+                    return true;
+            return false;
+        }
+
+        private static bool IsBlackBand(Bitmap bitmap, int start, int height, int sampleWidth)
+        {
+            for (int row = 1; row <= 7; row++)
+                if (HasVisiblePixels(bitmap, start + (height - 1) * row / 8, sampleWidth))
+                    return false;
+            return true;
+        }
+
+        private static bool HasVisiblePixels(Bitmap bitmap, int y, int sampleWidth)
+        {
+            int nonBlack = 0;
+            for (int column = 1; column <= 48; column++)
+            {
+                Color pixel = bitmap.GetPixel(sampleWidth * column / 49, y);
+                if ((pixel.R > 20 || pixel.G > 20 || pixel.B > 20) && ++nonBlack >= 3)
+                    return true;
+            }
+            return false;
         }
 
         public static void Click(WindowFrame frame, int x, int y)
@@ -184,6 +277,20 @@ namespace NikkeCollector
             SendMouse(new MouseInput { Flags = MouseWheel, Data = unchecked((uint)(notches * 120)) });
         }
 
+        public static string FindWindowObstruction(WindowFrame frame, Rectangle referenceArea)
+        {
+            for (int row = 1; row <= 3; row++)
+                for (int column = 1; column <= 3; column++)
+                {
+                    int x = referenceArea.X + referenceArea.Width * column / 4;
+                    int y = referenceArea.Y + referenceArea.Height * row / 4;
+                    IntPtr hit = GetAncestor(WindowFromPoint(frame.ReferencePoint(x, y)), RootWindow);
+                    if (hit != IntPtr.Zero && hit != frame.Window)
+                        return ProcessName(hit) ?? "其他窗口";
+                }
+            return null;
+        }
+
         private static void AimAt(WindowFrame frame, int x, int y)
         {
             Rectangle client = GetGameClient(frame.Window);
@@ -191,9 +298,8 @@ namespace NikkeCollector
                 throw new InvalidOperationException("The NIKKE window moved after capture.");
             if (x < 0 || x >= ReferenceWidth || y < 0 || y >= ReferenceHeight)
                 throw new ArgumentOutOfRangeException("x", "The click target must be inside the reference image.");
-            Point target = new Point(client.X + (int)((long)x * client.Width / ReferenceWidth),
-                client.Y + (int)((long)y * client.Height / ReferenceHeight));
-            if (!client.Contains(target) || GetAncestor(WindowFromPoint(target), RootWindow) != frame.Window)
+            Point target = frame.ReferencePoint(x, y);
+            if (!frame.Viewport.Contains(target) || GetAncestor(WindowFromPoint(target), RootWindow) != frame.Window)
                 throw new InvalidOperationException("The click target is outside the visible NIKKE window.");
             int screenLeft = GetSystemMetrics(76);
             int screenTop = GetSystemMetrics(77);
@@ -215,8 +321,6 @@ namespace NikkeCollector
 
         public static void TypeText(WindowFrame frame, string text)
         {
-            if (GetGameClient(frame.Window) != frame.Client)
-                throw new InvalidOperationException("The NIKKE window moved before typing.");
             Input[] inputs = new Input[text.Length * 2];
             for (int i = 0; i < text.Length; i++)
             {
@@ -229,6 +333,8 @@ namespace NikkeCollector
                     Data = new InputData { Keyboard = new KeyboardInput { Scan = text[i], Flags = KeyUnicode | KeyUp } }
                 };
             }
+            if (GetGameClient(frame.Window) != frame.Client)
+                throw new InvalidOperationException("The NIKKE window moved before typing.");
             SendInputs(inputs);
         }
 
@@ -337,8 +443,15 @@ namespace NikkeCollector
 
         private static Rectangle GetGameClient(IntPtr window)
         {
-            if (window == IntPtr.Zero || window != ForegroundGame())
-                throw new InvalidOperationException("NIKKE is no longer the foreground window.");
+            IntPtr foreground = GetForegroundWindow();
+            string process = ProcessName(foreground);
+            if (window == IntPtr.Zero || window != foreground || !String.Equals(process, "nikke", StringComparison.OrdinalIgnoreCase))
+            {
+                process = process ?? "未知";
+                var failure = new InvalidOperationException("NIKKE 已失去前台。当前前台进程「" + process + "」。");
+                failure.Data["NikkeForegroundProcess"] = process;
+                throw failure;
+            }
             NativeRect bounds;
             Point origin = Point.Empty;
             if (!GetClientRect(window, out bounds) || !ClientToScreen(window, ref origin))
@@ -357,6 +470,10 @@ namespace NikkeCollector
                     return process.ProcessName;
             }
             catch (ArgumentException)
+            {
+                return null;
+            }
+            catch (Win32Exception)
             {
                 return null;
             }

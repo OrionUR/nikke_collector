@@ -18,10 +18,45 @@ namespace NikkeCollector
         private CapturePauseState state;
         private long pausedAt;
         private long pausedTicks;
+        private IntPtr window;
+        private string foregroundLossProcess;
 
         public CapturePauseState State
         {
             get { lock (gate) { return state; } }
+        }
+
+        public IntPtr Window
+        {
+            get { lock (gate) { return window; } }
+        }
+
+        public string ForegroundLossProcess
+        {
+            get { lock (gate) { return foregroundLossProcess; } }
+        }
+
+        public void TrackWindow(IntPtr target)
+        {
+            lock (gate)
+            {
+                if (window == IntPtr.Zero)
+                    window = target;
+            }
+        }
+
+        public void PauseForForeground(string processName)
+        {
+            lock (gate)
+            {
+                if (foregroundLossProcess == null)
+                    foregroundLossProcess = String.IsNullOrEmpty(processName) ? "未知" : processName;
+                if (state == CapturePauseState.Running || state == CapturePauseState.PauseRequested)
+                {
+                    pausedAt = Stopwatch.GetTimestamp();
+                    state = CapturePauseState.Paused;
+                }
+            }
         }
 
         public void Toggle()
@@ -57,6 +92,7 @@ namespace NikkeCollector
                 {
                     pausedTicks += Stopwatch.GetTimestamp() - pausedAt;
                     pausedAt = 0;
+                    foregroundLossProcess = null;
                 }
                 state = confirmed ? CapturePauseState.Running : CapturePauseState.RestoreRequired;
             }

@@ -148,13 +148,17 @@ function Submit-NikkeSearch {
         $empty = Wait-NikkeSearchText $Window $hint $Cancellation 4
         if (-not $empty) { continue }
         if ($waitAfterClear) {
-            $empty.Frame.Dispose()
-            $settling = Start-NikkeCaptureClock
-            while ($settling.ElapsedMilliseconds -lt 2000) {
+            try {
+                $settling = Start-NikkeCaptureClock
+                while ($settling.ElapsedMilliseconds -lt 2000) {
+                    Assert-NikkeRunning $Cancellation
+                    $resumed = Wait-NikkePausedFrame $empty $Cancellation
+                    if ($resumed) { $resumed.Dispose() }
+                    if ($Cancellation.WaitHandle.WaitOne(50)) { break }
+                }
                 Assert-NikkeRunning $Cancellation
-                if ($Cancellation.WaitHandle.WaitOne(50)) { break }
             }
-            Assert-NikkeRunning $Cancellation
+            finally { $empty.Frame.Dispose() }
             $waitAfterClear = $false
             $empty = Wait-NikkeSearchText $Window $hint $Cancellation 4
             if (-not $empty) { continue }
@@ -164,11 +168,13 @@ function Submit-NikkeSearch {
         $attempted.Add($mode)
         Write-Information -Tags 'NikkeCaptureStep' -MessageData "用 $mode 输入「$Query」" -InformationAction Continue
         try {
-            $sent = Invoke-NikkeInput $empty $Cancellation {
+            Invoke-NikkeInput $empty $Cancellation {
                 param($frame)
                 [NikkeCollector.Desktop]::Click($frame, 1210, 418)
-                Start-Sleep -Milliseconds 230
-                Assert-NikkeRunning $Cancellation
+            }
+            Start-Sleep -Milliseconds 230
+            $sent = Invoke-NikkeInput $empty $Cancellation {
+                param($frame)
                 if ($paste) { [NikkeCollector.Desktop]::TryPasteText($frame, $Query, $Cancellation) }
                 else { [NikkeCollector.Desktop]::TypeText($frame, $Query); $true }
             }
@@ -303,6 +309,8 @@ function Invoke-NikkeSelectedNavigation {
         try {
             $uncertain = $result.MoreCards
             $identityIssue = '搜索有结果，角色身份未能确认。'
+            $candidateDetail = "已核对搜索文字。首屏候选 $($result.Cards.Count) 张。"
+            if ($result.MoreCards) { $candidateDetail += '列表还有更多候选。' }
             for ($cardIndex = 0; $cardIndex -lt $result.Cards.Count; $cardIndex++) {
                 $card = $result.Cards[$cardIndex]
                 if ($cardIndex -gt 0) {
@@ -334,7 +342,7 @@ function Invoke-NikkeSelectedNavigation {
                         $uncertain = $true
                         $identityIssue = $_.Exception.Message
                         if ($script:NikkeCaptureDiagnostics) {
-                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $script:NikkeNameDiagnosticRegion
+                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $script:NikkeNameDiagnosticRegion -Detail $candidateDetail
                         }
                     }
                     if ($observed -and (Get-NikkeNameKey $observed) -ceq (Get-NikkeNameKey $name)) {
@@ -351,7 +359,7 @@ function Invoke-NikkeSelectedNavigation {
                         $uncertain = $true
                         $identityIssue = "搜索结果的姓名与目标不一致。预期「$name」，实际读到「$observed」。"
                         if ($script:NikkeCaptureDiagnostics) {
-                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $script:NikkeNameDiagnosticRegion
+                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $script:NikkeNameDiagnosticRegion -Detail $candidateDetail
                         }
                     }
                     $returned = Move-NikkePage $detail @(102,1358) 'Search' $Cancellation

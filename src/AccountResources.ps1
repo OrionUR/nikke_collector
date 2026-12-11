@@ -261,7 +261,7 @@ function Read-NikkeResourcePageData {
         $evidence = $Page.Frame
         try {
             $retry = Wait-NikkePage $Page.Frame.Window $Page.Page $Cancellation -SameRole $Page.Signature -Quick -NoDiagnostic
-            if (-not $retry -or $retry.Frame.Client -ne $Page.Frame.Client -or $retry.CloseY -ne $Page.CloseY) {
+            if (-not $retry -or -not (Test-NikkeFrameGeometry $retry.Frame $Page.Frame) -or $retry.CloseY -ne $Page.CloseY) {
                 throw "$($first.Message) 重试时无法确认原读取页面。"
             }
             $evidence = $retry.Frame

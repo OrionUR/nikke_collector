@@ -196,25 +196,53 @@ function Confirm-NikkeVariantSuffix {
         Sort-Object Length -Descending | Select-Object -First 1
     $ending = $parts | Where-Object { $_.Length -ge 2 -and $Suffix.EndsWith($_, [StringComparison]::Ordinal) } |
         Sort-Object Length -Descending | Select-Object -First 1
-    return ($prefix -and $ending -and ($prefix.Length + $ending.Length -gt $Suffix.Length))
+    return ($prefix -and $ending -and ($prefix.Length + $ending.Length -ge $Suffix.Length))
 }
 
 function Get-NikkeUniqueQuerySuffix {
     param([string]$Query)
     $key = Get-NikkeNameKey $Query
     $parts = $key -split ':', 2
-    if ($parts.Count -eq 2) {
-        $suffix = $parts[1]
-        if ($suffix.Length -ge 3 -and @($script:VariantLabels | Where-Object {
-            $_.Suffix.Contains($suffix)
-        }).Count -eq 1) { return $suffix }
+    $label = if ($parts.Count -eq 2) { $parts[1] }
+        elseif ($key -cmatch '^[A-Z0-9]+[\p{IsCJKUnifiedIdeographs}]+$') { $key }
+        elseif ($key -cmatch '^[\p{IsCJKUnifiedIdeographs}]{5,}$') {
+            # A long rolling label can consistently clip its first character.
+            $key.Substring(1)
+        }
+    if ($label.Length -ge 3 -and $script:NameLabels.ContainsKey($key) -and
+        -not $script:NameLabels.Keys.Where({ $_ -cne $key -and $_.Contains($label) },'First').Count) {
+        return $label
     }
-    elseif ($key -cmatch '^[\p{IsCJKUnifiedIdeographs}]{5,}$') {
-        # A long rolling label can consistently clip its first character.
-        $suffix = $key.Substring(1)
-        if (-not $script:NameLabels.Keys.Where({
-            $_ -cne $key -and $_.Contains($suffix)
-        }, 'First').Count) { return $suffix }
+}
+
+function Read-NikkeRedHoodIdentity {
+    param($Page)
+    $image = $Page.Frame.Image
+    $y = 783 + $Page.OffsetY
+    $tight = @(2246,$y,200,32)
+    $wide = @(2230,($y - 9),235,48)
+    $reads = @(foreach ($mode in @(@($tight,2,'Original'),@($tight,3,'Light'),@($wide,2,'Original'),
+            @($wide,3,'Original'),@($tight,3,'Original'))) {
+        Read-NikkeText $image $mode[0] $mode[1] $mode[2]
+    })
+    $squads = @($reads | Where-Object { $_ -cin '反击部队','女神部队' } | Select-Object -Unique)
+    $red = $orange = 0
+    for ($row = 856; $row -le 868; $row += 3) {
+        for ($x = 2152; $x -le 2164; $x += 3) {
+            $pixel = $image.GetPixel($x,($row + $Page.OffsetY))
+            if ($pixel.R -lt 160 -or $pixel.B -ge 100) { continue }
+            if ($pixel.G -le 74) { $red++ }
+            elseif ($pixel.G -ge 95 -and $pixel.G -le 198 -and $pixel.R -gt $pixel.G + 40) { $orange++ }
+        }
+    }
+    $element = if ($red -ge 13) { '燃烧' } elseif ($orange -ge 13) { '铁甲' }
+    $name = if ($squads.Count -eq 1) {
+        if ($squads[0] -ceq '反击部队' -and $element -ceq '燃烧') { '拉毗：小红帽' }
+        elseif ($squads[0] -ceq '女神部队' -and $element -ceq '铁甲') { '小红帽' }
+    }
+    return [pscustomobject]@{
+        Name = $name
+        Detail = "小队 OCR「$(($reads | Where-Object { $_ } | Select-Object -Unique) -join ' / ')」，主属性图标红色 $red、橙色 $orange（25 个采样点）。"
     }
 }
 
@@ -226,7 +254,7 @@ function Read-NikkeRoleName {
         foreach ($candidate in @(Read-NikkeNameFragment $tab.Frame.Image)) { $samples.Add($candidate) }
     }
     $name = Resolve-NikkeNameFragments $samples.ToArray()
-    $marqueeNames = @($script:VariantLabels.Base | Where-Object Length -ge 4)
+    $marqueeNames = @($script:VariantLabels.Base | Where-Object Length -ge 4) + @('小红帽','拉毗:小红帽')
     if ($VerifySelection) {
         # A short label in a search hit can also be part of a variant's rolling name.
         $marqueeNames += @($script:VariantLabels.Base) + @($script:VariantLabels.Suffix)
@@ -247,29 +275,56 @@ function Read-NikkeRoleName {
     $signature = $active.Signature
     $window = $active.Frame.Window
     $uniqueSuffix = if ($VerifiedQuery) { Get-NikkeUniqueQuerySuffix $VerifiedQuery }
+    $identityDetail = ''
+    $freshIdentityRead = $false
     do {
         $name = Resolve-NikkeNameFragments $samples.ToArray()
+        if ($name -ceq '拉毗：小红帽' -and $samples -ccontains '拉毗:小红帽') { return $name }
+        $sharedName = $name -cin '小红帽','拉毗：小红帽' -or
+            (-not $name -and $samples.Where({ $_.TrimStart(':') -cin '小红帽','小红','红帽' },'First').Count)
+        if ($sharedName) {
+            if (-not $identityDetail) {
+                foreach ($tab in $tabs) {
+                    $identity = Read-NikkeRedHoodIdentity $tab
+                    if ($identity.Name) { return $identity.Name }
+                    $identityDetail = $identity.Detail
+                }
+            }
+            $name = $null
+        }
         if ($name -and ($marqueeNames -cnotcontains (Get-NikkeNameKey $name) -or
             $window -eq [IntPtr]::Zero -or $watch.Elapsed.TotalSeconds -ge 4.5)) { return $name }
         # A verified full-name search returned one card. Confirm it with a unique part of the rolling label.
-        if (-not $name -and $uniqueSuffix -and (Confirm-NikkeVariantSuffix $uniqueSuffix $samples.ToArray())) {
+        if (-not $name -and -not $sharedName -and $uniqueSuffix -and
+            (Confirm-NikkeVariantSuffix $uniqueSuffix $samples.ToArray())) {
             return $VerifiedQuery
         }
         if ($window -eq [IntPtr]::Zero) { break }
         Assert-NikkeRunning $Cancellation
         Start-Sleep -Milliseconds 180
         $frame = Wait-NikkePausedFrame $active $Cancellation
-        if (-not $frame) { $frame = [NikkeCollector.Desktop]::Capture($window) }
+        if (-not $frame) {
+            $frame = Get-NikkeCaptureFrame $window $Cancellation {
+                param($resumeFrame)
+                Test-NikkeResumeFrame $active $resumeFrame
+            }
+        }
         try {
             $shape = Get-NikkeRoleSignature $frame.Image $active.OffsetY
             if (-not [NikkeCollector.Raster]::SameRoleShape($signature, $shape)) {
                 throw '读取滚动角色名时，详情页身份发生变化。'
             }
             foreach ($candidate in @(Read-NikkeNameFragment $frame.Image)) { $samples.Add($candidate) }
+            if ($sharedName -and -not $freshIdentityRead) {
+                $freshIdentityRead = $true
+                $identity = Read-NikkeRedHoodIdentity ([pscustomobject]@{ Frame = $frame; OffsetY = $active.OffsetY })
+                if ($identity.Name) { return $identity.Name }
+                $identityDetail = $identity.Detail
+            }
         }
         finally { $frame.Dispose() }
     } while ($watch.Elapsed.TotalSeconds -lt 8.5)
-    throw [FormatException]::new("角色名称无法确认（$(($samples | Select-Object -Unique) -join ' / ')）。")
+    throw [FormatException]::new("角色名称无法确认（$(($samples | Select-Object -Unique) -join ' / ')）。$identityDetail")
 }
 
 
@@ -494,7 +549,8 @@ function Read-NikkeGearCardLevel {
         $context = if ($topOffset) { '避开顶部亮点补读时，' } else { '' }
         $reads = foreach ($detail in $Role.Detail, $Role.ReturnDetail) {
             if (-not $detail) { continue }
-            if ($topOffset -and ($detail.Frame.Client.Width -ne 1920 -or $detail.Frame.Client.Height -ne 1080)) { continue }
+            $viewport = if ($detail.Frame.Viewport) { $detail.Frame.Viewport } else { $detail.Frame.Client }
+            if ($topOffset -and ($viewport.Width -ne 1920 -or $viewport.Height -ne 1080)) { continue }
             $rectangle = [Drawing.Rectangle]::new($area[0], ($area[1] + $detail.OffsetY + $topOffset), $area[2], ($area[3] - $topOffset))
             $glyphs = @([NikkeCollector.Glyphs]::Segment($detail.Frame.Image, $rectangle, 'White') |
                 Where-Object { $_.Bounds.Height -ge 17 })

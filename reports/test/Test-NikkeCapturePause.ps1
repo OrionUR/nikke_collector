@@ -33,36 +33,61 @@ namespace NikkeCollector
     public static class Desktop
     {
         public static volatile int Foreground = 1, View;
-        public static int Inputs;
+        public static int Inputs, LoseOnInput;
         public static volatile bool StopKey;
         public static IntPtr ForegroundGame() { return new IntPtr(Foreground); }
+        public static string ForegroundProcessName() { return Foreground == 0 ? "Browser" : "NIKKE"; }
         public static bool IsStopKeyDown() { return StopKey; }
-        public static WindowFrame Capture(IntPtr window) { return new WindowFrame(window, View); }
-        public static void RecordInput() { Interlocked.Increment(ref Inputs); }
+        private static void CheckForeground(IntPtr window)
+        {
+            if (window == ForegroundGame()) return;
+            var failure = new InvalidOperationException("Game is not in the foreground.");
+            failure.Data["NikkeForegroundProcess"] = ForegroundProcessName();
+            throw failure;
+        }
+        public static WindowFrame Capture(IntPtr window)
+        {
+            CheckForeground(window);
+            return new WindowFrame(window, View);
+        }
+        public static void RecordInput(WindowFrame frame)
+        {
+            if (Interlocked.Exchange(ref LoseOnInput, 0) != 0)
+                Foreground = 0;
+            CheckForeground(frame.Window);
+            Interlocked.Increment(ref Inputs);
+        }
     }
 }
 '@
 
 $runCapture = {
-    param($Project,$Pause,$Cancellation,[string[]]$Names,[bool]$Resources,[bool]$PauseBetweenPhases)
+    param($Project,$Pause,$Cancellation,[string[]]$Names,[bool]$Resources,[bool]$PauseBetweenPhases,[string]$AutoMode)
     $ErrorActionPreference = 'Stop'
     . (Join-Path $Project 'src\CaptureSession.ps1')
     . (Join-Path $Project 'src\Navigation.ps1')
 
     function Get-NikkePage {
         param($Image,$Expected)
+        if ($AutoMode -eq 'Transition' -and $Image.GetPixel(160,560).R -eq 0) { return }
         [pscustomobject]@{ Page = $Expected }
     }
     $collector = {
         param($Names,[switch]$AccountResources,$Pause,$Cancellation)
         $script:NikkeCapturePause = $Pause
+        $Pause.TrackWindow([IntPtr]1)
         if ($AccountResources -and $PauseBetweenPhases) { $Pause.Toggle() }
-        $page = [pscustomobject]@{
-            Page = if ($AccountResources) { 'Materials' } else { 'Search' }
-            Frame = [NikkeCollector.Desktop]::Capture([IntPtr]1)
+        $expected = if ($AccountResources) { 'Materials' } else { 'Search' }
+        if ($AutoMode -eq 'Transition') {
+            [NikkeCollector.Desktop]::Foreground = 0
+            $page = Wait-NikkePage ([IntPtr]1) $expected $Cancellation -TimeoutSeconds 0.4
+        } else {
+            $page = [pscustomobject]@{ Page = $expected; Frame = [NikkeCollector.Desktop]::Capture([IntPtr]1) }
+            if ($AutoMode -eq 'BeforeInput') { [NikkeCollector.Desktop]::Foreground = 0 }
+            if ($AutoMode -eq 'NativeRace') { [NikkeCollector.Desktop]::LoseOnInput = 1 }
         }
         try {
-            Invoke-NikkeInput $page $Cancellation { param($Frame) [NikkeCollector.Desktop]::RecordInput() }
+            Invoke-NikkeInput $page $Cancellation { param($Frame) [NikkeCollector.Desktop]::RecordInput($Frame) }
         }
         finally { $page.Frame.Dispose() }
         [pscustomobject]@{ Completed = $true }
@@ -84,30 +109,51 @@ foreach ($test in @(
     @{ Characters = $false; Resources = $true; End = 'Continue' },
     @{ Characters = $true; Resources = $true; End = 'Continue' },
     @{ Characters = $false; Resources = $true; End = 'StopKey' },
-    @{ Characters = $true; Resources = $false; End = 'Cancellation' }
+    @{ Characters = $true; Resources = $false; End = 'Cancellation' },
+    @{ Characters = $true; Resources = $false; End = 'Continue'; Auto = 'BeforeInput' },
+    @{ Characters = $false; Resources = $true; End = 'Continue'; Auto = 'Transition' },
+    @{ Characters = $true; Resources = $false; End = 'Continue'; Auto = 'NativeRace' },
+    @{ Characters = $false; Resources = $true; End = 'StopKey'; Auto = 'NativeRace' },
+    @{ Characters = $true; Resources = $false; End = 'Cancellation'; Auto = 'BeforeInput' }
 )) {
     [NikkeCollector.Desktop]::Foreground = 1
     [NikkeCollector.Desktop]::View = 0
     [NikkeCollector.Desktop]::Inputs = 0
+    [NikkeCollector.Desktop]::LoseOnInput = 0
     [NikkeCollector.Desktop]::StopKey = $false
     $names = [string[]]@(if ($test.Characters) { '伊芙' })
     $betweenPhases = $test.Characters -and $test.Resources
     $pause = [NikkeCollector.CapturePause]::new()
     $clock = $pause.StartClock()
-    $pause.Toggle()
-    $pause.Toggle()
-    if ($pause.State -ne 'PauseRequested') { throw '到达安全位置前的重复操作取消了暂停。' }
+    if (-not $test.Auto) {
+        $pause.Toggle()
+        $pause.Toggle()
+        if ($pause.State -ne 'PauseRequested') { throw '到达安全位置前的重复操作取消了暂停。' }
+    }
     $cancel = [Threading.CancellationTokenSource]::new()
     $worker = [PowerShell]::Create()
     try {
         $pending = $worker.AddScript($runCapture.ToString()).AddArgument($project).AddArgument($pause).AddArgument(
-            $cancel.Token).AddArgument($names).AddArgument($test.Resources).AddArgument($betweenPhases).BeginInvoke()
+            $cancel.Token).AddArgument($names).AddArgument($test.Resources).AddArgument($betweenPhases).AddArgument(
+            [string]$test.Auto).BeginInvoke()
         Wait-TestCondition { $pause.State -eq 'Paused' -or $pending.IsCompleted } '采集未进入已暂停状态。'
         if ($pending.IsCompleted) { [void]$worker.EndInvoke($pending); throw '采集在暂停前提前退出。' }
         $before = $clock.Elapsed
         Start-Sleep -Milliseconds 120
         if ($clock.Elapsed -ne $before -or [NikkeCollector.Desktop]::Inputs) {
             throw '暂停期间计入了超时或向游戏发出了操作。'
+        }
+        if ($test.Auto) {
+            if ($pause.ForegroundLossProcess -cne 'Browser' -or $pause.Window -ne [IntPtr]1) {
+                throw '自动暂停丢失了原窗口或失焦原因。'
+            }
+            if ($test.End -eq 'Continue') {
+                [NikkeCollector.Desktop]::Foreground = 1
+                Start-Sleep -Milliseconds 450
+                if ($pause.State -ne 'Paused' -or [NikkeCollector.Desktop]::Inputs -or $clock.Elapsed -ne $before) {
+                    throw '窗口回到前台后自动继续了采集，或页面等待已超时。'
+                }
+            }
         }
         if ($test.End -eq 'StopKey') { [NikkeCollector.Desktop]::StopKey = $true }
         elseif ($test.End -eq 'Cancellation') { $cancel.Cancel() }
@@ -139,6 +185,7 @@ foreach ($test in @(
                 [NikkeCollector.Desktop]::Inputs -ne $expected -or $clock.Elapsed -le $before) {
                 throw "继续后结果不符。操作 $([NikkeCollector.Desktop]::Inputs)/$expected，暂停状态 $($pause.State)，反馈 $($result[0].Issues -join ' / ')。"
             }
+            if ($pause.ForegroundLossProcess) { throw '恢复后仍显示上一次失焦原因。' }
         }
         elseif (-not $result[0].Stopped -or [NikkeCollector.Desktop]::Inputs) {
             throw '暂停期间停止后仍操作了游戏。'
@@ -153,4 +200,4 @@ foreach ($test in @(
         $cancel.Dispose()
     }
 }
-'暂停回归通过，覆盖三种采集组合、恢复画面校验、计时、F8 和停止按钮。'
+'暂停回归通过，覆盖三种采集组合、点击前和切页时失焦、原生输入前失焦、恢复画面校验、计时、F8 和停止按钮。'
