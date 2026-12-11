@@ -342,7 +342,9 @@ function Invoke-NikkeSelectedNavigation {
                         $uncertain = $true
                         $identityIssue = $_.Exception.Message
                         if ($script:NikkeCaptureDiagnostics) {
-                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $script:NikkeNameDiagnosticRegion -Detail $candidateDetail
+                            $region = $_.Exception.Data['NikkeRoleIdentityRegion']
+                            if (-not $region) { $region = $script:NikkeNameDiagnosticRegion }
+                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $region -Detail $candidateDetail
                         }
                     }
                     if ($observed -and (Get-NikkeNameKey $observed) -ceq (Get-NikkeNameKey $name)) {

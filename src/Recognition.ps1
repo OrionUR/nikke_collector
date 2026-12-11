@@ -20,11 +20,20 @@ $script:GearLevelAreas = [ordered]@{
 $script:NikkeNameDiagnosticRegion = [Drawing.Rectangle]::new(2303,288,199,90)
 
 $bundle = Join-Path $PSScriptRoot 'roster-bundle.json'
-$script:KnownNames = if ([IO.File]::Exists($bundle)) {
-    (Read-NikkeCatalogData $bundle).characters.official_name
+$bundled = [IO.File]::Exists($bundle)
+$catalog = if ($bundled) { Read-NikkeCatalogData $bundle } else {
+    Read-NikkeCatalogData (Join-Path $PSScriptRoot 'roster-cn.json')
+}
+$script:NikkeIdentityRoster = @{}
+foreach ($person in $catalog.characters) {
+    $script:NikkeIdentityRoster[(Get-NikkeNameKey $person.official_name)] = $person
+}
+$script:KnownNames = if ($bundled) {
+    $catalog.characters.official_name
 } else {
     (Read-NikkeCatalogData (Join-Path $PSScriptRoot 'character-names-cn.json')).names
 }
+. (Join-Path $PSScriptRoot 'RoleIdentity.ps1')
 
 function Initialize-NikkeNames {
     param([string[]]$AdditionalNames = @())
@@ -38,6 +47,7 @@ function Initialize-NikkeNames {
             [pscustomobject]@{ Name = $script:NameLabels[$key]; Base = $base; Suffix = $suffix }
         }
     }
+    Initialize-NikkeIdentityPeers
 }
 Initialize-NikkeNames
 
@@ -215,37 +225,6 @@ function Get-NikkeUniqueQuerySuffix {
     }
 }
 
-function Read-NikkeRedHoodIdentity {
-    param($Page)
-    $image = $Page.Frame.Image
-    $y = 783 + $Page.OffsetY
-    $tight = @(2246,$y,200,32)
-    $wide = @(2230,($y - 9),235,48)
-    $reads = @(foreach ($mode in @(@($tight,2,'Original'),@($tight,3,'Light'),@($wide,2,'Original'),
-            @($wide,3,'Original'),@($tight,3,'Original'))) {
-        Read-NikkeText $image $mode[0] $mode[1] $mode[2]
-    })
-    $squads = @($reads | Where-Object { $_ -cin '反击部队','女神部队' } | Select-Object -Unique)
-    $red = $orange = 0
-    for ($row = 856; $row -le 868; $row += 3) {
-        for ($x = 2152; $x -le 2164; $x += 3) {
-            $pixel = $image.GetPixel($x,($row + $Page.OffsetY))
-            if ($pixel.R -lt 160 -or $pixel.B -ge 100) { continue }
-            if ($pixel.G -le 74) { $red++ }
-            elseif ($pixel.G -ge 95 -and $pixel.G -le 198 -and $pixel.R -gt $pixel.G + 40) { $orange++ }
-        }
-    }
-    $element = if ($red -ge 13) { '燃烧' } elseif ($orange -ge 13) { '铁甲' }
-    $name = if ($squads.Count -eq 1) {
-        if ($squads[0] -ceq '反击部队' -and $element -ceq '燃烧') { '拉毗：小红帽' }
-        elseif ($squads[0] -ceq '女神部队' -and $element -ceq '铁甲') { '小红帽' }
-    }
-    return [pscustomobject]@{
-        Name = $name
-        Detail = "小队 OCR「$(($reads | Where-Object { $_ } | Select-Object -Unique) -join ' / ')」，主属性图标红色 $red、橙色 $orange（25 个采样点）。"
-    }
-}
-
 function Read-NikkeRoleName {
     param($Role, [Threading.CancellationToken]$Cancellation, [switch]$VerifySelection, [string]$VerifiedQuery)
     $samples = [Collections.Generic.List[string]]::new()
@@ -254,7 +233,7 @@ function Read-NikkeRoleName {
         foreach ($candidate in @(Read-NikkeNameFragment $tab.Frame.Image)) { $samples.Add($candidate) }
     }
     $name = Resolve-NikkeNameFragments $samples.ToArray()
-    $marqueeNames = @($script:VariantLabels.Base | Where-Object Length -ge 4) + @('小红帽','拉毗:小红帽')
+    $marqueeNames = @($script:VariantLabels.Base | Where-Object Length -ge 4)
     if ($VerifySelection) {
         # A short label in a search hit can also be part of a variant's rolling name.
         $marqueeNames += @($script:VariantLabels.Base) + @($script:VariantLabels.Suffix)
@@ -266,38 +245,49 @@ function Read-NikkeRoleName {
         }
     }
     $checkMarquee = $name -and $marqueeNames -ccontains (Get-NikkeNameKey $name)
-    if ($name -and -not $checkMarquee) { return $name }
+    if ($name -and -not $checkMarquee -and -not $script:NikkeIdentityPeers.ContainsKey((Get-NikkeNameKey $name))) {
+        return $name
+    }
     foreach ($tab in $tabs) {
         foreach ($candidate in @(Read-NikkeNameFragment $tab.Frame.Image -Context)) { $samples.Add($candidate) }
     }
     $watch = Start-NikkeCaptureClock
     $active = $tabs[-1]
     $signature = $active.Signature
-    $window = $active.Frame.Window
+    $window = if ($active.Frame.Window) { $active.Frame.Window } else { [IntPtr]::Zero }
     $uniqueSuffix = if ($VerifiedQuery) { Get-NikkeUniqueQuerySuffix $VerifiedQuery }
+    $queryKey = if ($uniqueSuffix) { Get-NikkeNameKey $VerifiedQuery }
     $identityDetail = ''
+    $evidenceKey = ''
     $freshIdentityRead = $false
     do {
         $name = Resolve-NikkeNameFragments $samples.ToArray()
-        if ($name -ceq '拉毗：小红帽' -and $samples -ccontains '拉毗:小红帽') { return $name }
-        $sharedName = $name -cin '小红帽','拉毗：小红帽' -or
-            (-not $name -and $samples.Where({ $_.TrimStart(':') -cin '小红帽','小红','红帽' },'First').Count)
-        if ($sharedName) {
-            if (-not $identityDetail) {
+        $peers = @(Get-NikkeIdentityPeers $name $samples.ToArray())
+        if ($peers.Count) {
+            $explicit = Find-NikkeExplicitVariant $samples.ToArray() $peers
+            if ($explicit) { return $explicit }
+            if ($queryKey -and $peers -ccontains $queryKey -and
+                -not $samples.Where({ $_ -cne $queryKey -and $script:NameLabels.ContainsKey($_) -and
+                    -not $script:NikkeSharedShortNames.Contains($_) },'First').Count -and
+                (Confirm-NikkeVariantSuffix $uniqueSuffix $samples.ToArray())) { return $VerifiedQuery }
+
+            $groupKey = $peers -join '|'
+            if ($evidenceKey -cne $groupKey) {
+                $evidenceKey = $groupKey
                 foreach ($tab in $tabs) {
-                    $identity = Read-NikkeRedHoodIdentity $tab
+                    $identity = Read-NikkeIdentityEvidence $tab $peers
                     if ($identity.Name) { return $identity.Name }
                     $identityDetail = $identity.Detail
                 }
             }
-            $name = $null
         }
-        if ($name -and ($marqueeNames -cnotcontains (Get-NikkeNameKey $name) -or
-            $window -eq [IntPtr]::Zero -or $watch.Elapsed.TotalSeconds -ge 4.5)) { return $name }
-        # A verified full-name search returned one card. Confirm it with a unique part of the rolling label.
-        if (-not $name -and -not $sharedName -and $uniqueSuffix -and
-            (Confirm-NikkeVariantSuffix $uniqueSuffix $samples.ToArray())) {
-            return $VerifiedQuery
+        else {
+            if ($name -and ($marqueeNames -cnotcontains (Get-NikkeNameKey $name) -or
+                $window -eq [IntPtr]::Zero -or $watch.Elapsed.TotalSeconds -ge 4.5)) { return $name }
+            # A verified full-name search returned one card. Confirm it with a unique part of the rolling label.
+            if (-not $name -and $uniqueSuffix -and (Confirm-NikkeVariantSuffix $uniqueSuffix $samples.ToArray())) {
+                return $VerifiedQuery
+            }
         }
         if ($window -eq [IntPtr]::Zero) { break }
         Assert-NikkeRunning $Cancellation
@@ -315,16 +305,18 @@ function Read-NikkeRoleName {
                 throw '读取滚动角色名时，详情页身份发生变化。'
             }
             foreach ($candidate in @(Read-NikkeNameFragment $frame.Image)) { $samples.Add($candidate) }
-            if ($sharedName -and -not $freshIdentityRead) {
+            if ($peers.Count -and -not $freshIdentityRead) {
                 $freshIdentityRead = $true
-                $identity = Read-NikkeRedHoodIdentity ([pscustomobject]@{ Frame = $frame; OffsetY = $active.OffsetY })
+                $identity = Read-NikkeIdentityEvidence ([pscustomobject]@{ Frame = $frame; OffsetY = $active.OffsetY }) $peers
                 if ($identity.Name) { return $identity.Name }
                 $identityDetail = $identity.Detail
             }
         }
         finally { $frame.Dispose() }
     } while ($watch.Elapsed.TotalSeconds -lt 8.5)
-    throw [FormatException]::new("角色名称无法确认（$(($samples | Select-Object -Unique) -join ' / ')）。$identityDetail")
+    $failure = [FormatException]::new("角色名称无法确认（$(($samples | Select-Object -Unique) -join ' / ')）。$identityDetail")
+    if ($identityDetail) { $failure.Data['NikkeRoleIdentityRegion'] = $script:NikkeIdentityRegion }
+    throw $failure
 }
 
 
@@ -742,6 +734,9 @@ function Read-NikkeRecord {
         if ($cause.Data['NikkeGearStatFrame']) {
             $evidence = $cause.Data['NikkeGearStatFrame']
             $region = $cause.Data['NikkeGearStatRegion']
+        }
+        elseif ($cause.Data['NikkeRoleIdentityRegion']) {
+            $region = $cause.Data['NikkeRoleIdentityRegion']
         }
         if ($script:NikkeCaptureDiagnostics -and $evidence) {
             Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$stage" -Failure -Region $region
