@@ -145,6 +145,18 @@ function Format-NikkeCaptureStop {
     return $line
 }
 
+function Add-NikkeRoleFailureDiagnostics {
+    param([Collections.Generic.List[string]]$Messages,$Skipped)
+    foreach ($skip in $Skipped) {
+        if ($skip.reason -notin @('read_error','unconfirmed')) { continue }
+        $detail = if ($skip.detail) { $skip.detail } else { '识别失败。' }
+        $failure = "妮姬「$($skip.name)」 $detail"
+        if (-not $Messages.Where({ $_.Contains($failure) },'First').Count) {
+            $Messages.Add(('{0:HH:mm:ss.fff} {1}' -f [DateTimeOffset]::Now,$failure))
+        }
+    }
+}
+
 function Save-NikkeDiagnosticArchive {
     param($Run,[string]$Destination,[string[]]$Messages)
     $target = [IO.Path]::GetFullPath($Destination)

@@ -338,9 +338,21 @@ function Invoke-NikkeSelectedNavigation {
                         }
                     }
                     if ($observed -and (Get-NikkeNameKey $observed) -ceq (Get-NikkeNameKey $name)) {
+                        $identityEvidence = $script:NikkeCaptureDiagnostics.FailureFrame
+                        if ($identityEvidence.Page -ceq 'RoleIdentity') {
+                            $script:NikkeCaptureDiagnostics.FailureFrame = $null
+                            $identityEvidence.Image.Dispose()
+                        }
                         & $OnProgress $index "正在采集 $name"
                         $handled = $true
                         $detail = Invoke-NikkeRolePages $detail ($index + 1) $Cancellation $ownedFrames $OnRole -SelectedName $name -OnSkip $OnSkip
+                    }
+                    elseif ($observed) {
+                        $uncertain = $true
+                        $identityIssue = "搜索结果的姓名与目标不一致。预期「$name」，实际读到「$observed」。"
+                        if ($script:NikkeCaptureDiagnostics) {
+                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $script:NikkeNameDiagnosticRegion
+                        }
                     }
                     $returned = Move-NikkePage $detail @(102,1358) 'Search' $Cancellation
                     $returned.Frame.Dispose()

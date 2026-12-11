@@ -92,34 +92,6 @@ function Find-NikkeCollectorRelease {
     }
 }
 
-function Get-NikkeUpdateChanges {
-    param([string]$Changelog, [version]$Current, [version]$Target)
-    $sections = foreach ($match in [regex]::Matches($Changelog,
-            '(?ms)^##[ \t]+v(?<version>\d+\.\d+\.\d+)(?:[ \t][^\r\n]*)?\r?\n(?<body>.*?)(?=^##[ \t]|\z)')) {
-        $version = [version]$match.Groups['version'].Value
-        if ($version -gt $Current -and $version -le $Target) {
-            [pscustomobject]@{ Version = $version; Body = $match.Groups['body'].Value }
-        }
-    }
-    if ($Target -notin $sections.Version) { throw "更新记录缺少 v$Target。" }
-    foreach ($entry in ($sections | Sort-Object Version)) {
-        $changes = [regex]::Match($entry.Body, '(?ms)^###[ \t]+变更[ \t]*\r?\n(?<changes>.*?)(?=^###[ \t]|\z)')
-        $body = if ($changes.Success) { $changes.Groups['changes'].Value } else { $entry.Body -split '(?m)^###[ \t]', 2 | Select-Object -First 1 }
-        foreach ($line in $body -split '\r?\n') {
-            if ($line.Trim()) { $line.Replace([string][char]96, '') -replace '^(\s*)[-*][ \t]+', '$1• ' }
-        }
-    }
-}
-
-function Read-NikkeReleaseChanges {
-    param([version]$Current, $Release, [Threading.CancellationToken]$Cancellation)
-    $tag = "$script:NikkeReleasePrefix$($Release.Version)"
-    $file = Read-NikkeReleaseApi $script:NikkeReleaseSources[$Release.Source] "contents/CHANGELOG.md?ref=$tag" '更新记录' $Cancellation
-    if ($file.encoding -cne 'base64' -or -not $file.content) { throw '无法读取发布版本的更新记录。' }
-    $changelog = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($file.content))
-    Get-NikkeUpdateChanges $changelog $Current $Release.Version
-}
-
 function New-NikkeDownloadStatus {
     param([long]$Received, [long]$Total)
     $ratio = if ($Total -gt 0) { [Math]::Min(1.0, $Received / $Total) } else { 0.0 }

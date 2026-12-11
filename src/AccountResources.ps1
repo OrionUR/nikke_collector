@@ -169,8 +169,8 @@ function Read-NikkeOutpostRates {
     param([Drawing.Bitmap]$Image)
     $rates = [ordered]@{}
     foreach ($entry in @(
-        @{ Key = 'credit'; Ink = 'Gold'; Area = @(1377,646,46,29); AdditionalStrengths = @(134,136) },
-        @{ Key = 'battleData'; Ink = 'Blue'; Area = @(1514,646,50,29); AdditionalStrengths = @(90,117,118) },
+        @{ Key = 'credit'; Ink = 'Gold'; Area = @(1377,646,46,29); AdditionalStrengths = @(134,136,110) },
+        @{ Key = 'battleData'; Ink = 'Blue'; Area = @(1514,646,50,29); AdditionalStrengths = @(90,117,118,110) },
         @{ Key = 'coreDust'; Ink = 'Red'; Area = @(1514,709,53,29); AdditionalStrengths = @(100,113,115) }
     )) {
         $area = [Drawing.Rectangle]::new($entry.Area[0], $entry.Area[1], $entry.Area[2], $entry.Area[3])

@@ -182,13 +182,6 @@ function Show-NikkeInstalledUpdate {
         return
     }
     Add-NikkeActivity "已从 v$previous 更新到 v$version" -Update
-    try {
-        $changelog = [IO.File]::ReadAllText((Join-Path $ProgramDirectory 'CHANGELOG.md'))
-        foreach ($change in (Get-NikkeUpdateChanges $changelog $previous $version)) {
-            Add-NikkeActivity $change -Update
-        }
-    }
-    catch { Add-NikkeActivity "读取更新记录失败。$($_.Exception.GetBaseException().Message)" -Update }
 }
 
 function Clear-NikkeDiagnostics {
@@ -703,6 +696,7 @@ $captureTimer.Add_Tick({
         if ($script:captureWorker.Streams.Error.Count) { throw $script:captureWorker.Streams.Error[0] }
         if ($output.Count -ne 1) { throw '本轮采集未返回完整结果。' }
         $session = $output[0]
+        Add-NikkeRoleFailureDiagnostics $script:activityLines $session.Characters.skipped
         if ($session.Characters) { Show-NikkeCharacters $session.Characters }
         if ($session.Resources) { Show-NikkeResources $session.Resources }
         foreach ($issue in $session.Issues) { Add-NikkeActivity $issue }
@@ -802,20 +796,10 @@ function Start-NikkeReleaseTask {
             }
             return
         }
-        $candidate = Find-NikkeCollectorRelease $Version $Cancellation {
+        Find-NikkeCollectorRelease $Version $Cancellation {
             param($Message)
             Write-Information -MessageData $Message -InformationAction Continue
         }
-        $changes = @()
-        $notesError = $null
-        if ($candidate) {
-            try { $changes = @(Read-NikkeReleaseChanges $Version $candidate $Cancellation) }
-            catch {
-                $Cancellation.ThrowIfCancellationRequested()
-                $notesError = $_.Exception.GetBaseException().Message
-            }
-        }
-        [pscustomobject]@{ Release = $candidate; Changes = $changes; NotesError = $notesError }
     }.ToString()).AddArgument($updatesScript).AddArgument($Operation).AddArgument($version).AddArgument(
         $script:availableRelease
     ).AddArgument($ProgramDirectory).AddArgument($script:updateCancellation.Token)
@@ -858,13 +842,10 @@ $updateTimer.Add_Tick({
         $outcome = @($script:updateWorker.EndInvoke($script:updatePending))
         if ($script:updateWorker.Streams.Error.Count) { throw $script:updateWorker.Streams.Error[0] }
         if ($script:updateOperation -eq 'Check') {
-            $check = $outcome | Select-Object -First 1
-            $script:availableRelease = $check.Release
+            $script:availableRelease = $outcome | Select-Object -First 1
             $upToDate = $script:updateManual -and -not $script:availableRelease
             if ($script:availableRelease) {
                 Add-NikkeActivity "检测到新版本 v$($script:availableRelease.Version)（当前 v$version）" -Update
-                foreach ($change in $check.Changes) { Add-NikkeActivity $change -Update }
-                if ($check.NotesError) { Add-NikkeActivity "读取更新记录失败。$($check.NotesError)" -Update }
             } else { Add-NikkeActivity "v$version 已是最新版本" -Update }
         } else { $install = $outcome | Select-Object -First 1 }
     }

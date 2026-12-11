@@ -67,9 +67,17 @@ try {
         $internalLog -cnotmatch '采集任务内部取消.*TaskCanceledException.*模拟输入任务中止') {
         throw '停止日志缺少来源、触发时间、最后步骤、数量或原始内部异常。'
     }
-    $messages = @($entries | ForEach-Object MessageData) + @($buttonLog)
-    Save-NikkeClosedDiagnosticArchive $run $captureRoot ($messages + '上一份日志')
-    Save-NikkeClosedDiagnosticArchive $run $captureRoot $messages
+    $messages = [Collections.Generic.List[string]]::new()
+    $messages.AddRange([string[]](@($entries | ForEach-Object MessageData) + @($buttonLog)))
+    $skipped = @(
+        @{ name = '索林：霜之旅票'; reason = 'read_error'; detail = '第 2 个技能无法确认。' }
+        @{ name = '模拟身份异常'; reason = 'unconfirmed'; detail = '详情姓名与目标不一致。' }
+        @{ name = '模拟普通跳过'; reason = 'not_in_roster'; detail = '已拥有列表中未找到该角色名称。' }
+    )
+    Add-NikkeRoleFailureDiagnostics $messages $skipped
+    Add-NikkeRoleFailureDiagnostics $messages $skipped
+    Save-NikkeClosedDiagnosticArchive $run $captureRoot ($messages.ToArray() + '上一份日志')
+    Save-NikkeClosedDiagnosticArchive $run $captureRoot $messages.ToArray()
     $zip = [IO.Compression.ZipFile]::OpenRead($file)
     try {
         if ($zip.Entries.Count -ne 8 -or -not $zip.GetEntry('run.txt') -or -not $zip.GetEntry('capture.log')) {
@@ -105,11 +113,13 @@ try {
         }
         $reader = [IO.StreamReader]::new($zip.GetEntry('capture.log').Open())
         try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
-        if ($text -cnotmatch '索林：霜之旅票.*第 2 个技能' -or $text -cnotmatch '防御前哨基地.*产出无法确认' -or
+        if (@([regex]::Matches($text,'索林：霜之旅票.*第 2 个技能')).Count -ne 1 -or
+            @([regex]::Matches($text,'模拟身份异常.*详情姓名与目标不一致')).Count -ne 1 -or
+            $text -cnotmatch '防御前哨基地.*产出无法确认' -or
             @([regex]::Matches($text,'识别画面 1400x800，无损局部图 x=16, y=14, w=67, h=44')).Count -ne 2 -or
             $text -cnotmatch '搜索输入未确认时停止采集.*莉贝雷利奥.*Unicode 模拟按键.*\?{5}' -or
             $text -cnotmatch '13:33:53.411.*停止来源「界面停止按钮」.*核对搜索框.*0/31' -or
-            $text -match '成功的妮姬|下一名妮姬|SupersededContext|上一份日志') { throw '诊断日志缺少失败原因或混入其他运行记录。' }
+            $text -match '成功的妮姬|下一名妮姬|SupersededContext|模拟普通跳过|上一份日志') { throw '诊断日志缺少失败原因或混入其他运行记录。' }
     }
     finally { $zip.Dispose() }
 }

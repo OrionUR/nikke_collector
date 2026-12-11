@@ -32,8 +32,6 @@ $script:pages = @{
     'gitee.com' = @{ 1 = @($previous) * 100; 2 = @($incomplete,$current,$wrongHost,$preview) }
     'api.github.com' = @{ 1 = @($mirror,$draft) }
 }
-$notes = "# 更新记录`n`n## v0.3.2 — 2026-12-08`n`n### 变更`n`n- 更新迁移到 Gitee。`n"
-$encodedNotes = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($notes))
 $script:requests = [Collections.Generic.List[string]]::new()
 $script:unavailable = @()
 $script:exact = @{}
@@ -48,9 +46,6 @@ function Invoke-RestMethod {
     if ($Uri -match '/releases\?per_page=100&page=(\d+)$') {
         return ,$script:pages[$server][[int]$Matches[1]]
     }
-    if ($Uri -match '/contents/CHANGELOG\.md\?ref=collector-v0\.3\.2$') {
-        return [pscustomobject]@{ encoding = 'base64'; content = $encodedNotes }
-    }
     if ($script:exact.ContainsKey($Uri)) { return $script:exact[$Uri] }
     throw "测试遇到意外请求 $Uri"
 }
@@ -62,9 +57,6 @@ if ($release.Version -ne [version]'0.3.2' -or $release.Source -cne 'Gitee' -or $
     $script:requests[1] -cnotlike "$($gitee.Api)/*") {
     throw 'Gitee 优先、分页、正式版选择或附件格式校验失败。'
 }
-if ((Read-NikkeReleaseChanges ([version]'0.3.1') $release $cancel) -cne '• 更新迁移到 Gitee。') {
-    throw '无法通过 Gitee 标签读取更新记录。'
-}
 $script:requests.Clear()
 $script:pages['gitee.com'][2] = @($current)
 if ((Find-NikkeCollectorRelease ([version]'0.3.2') $cancel) -or @($script:requests | Where-Object { $_ -like "$($github.Api)/*" }).Count) {
@@ -75,12 +67,10 @@ $script:requests.Clear()
 $script:unavailable = @('gitee.com')
 $mirrorRelease = Find-NikkeCollectorRelease ([version]'0.3.1') $cancel
 if ($mirrorRelease.Source -cne 'GitHub' -or $mirrorRelease.Version -ne [version]'0.3.2' -or
-    $script:requests[0] -cnotlike "$($gitee.Api)/*" -or $script:requests[1] -cnotlike "$($github.Api)/*") {
+    $script:requests.Count -ne 2 -or $script:requests[0] -cnotlike "$($gitee.Api)/*" -or
+    $script:requests[1] -cnotlike "$($github.Api)/*") {
     throw 'Gitee 超时后未选择 GitHub 正式发布。'
 }
-if ((Read-NikkeReleaseChanges ([version]'0.3.1') $mirrorRelease $cancel) -cne '• 更新迁移到 Gitee。' -or
-    $script:requests[2] -cnotlike "$($github.Api)/contents/*") { throw '备用版本的更新记录未从 GitHub 读取。' }
-
 $script:unavailable = @()
 $script:pages['gitee.com'][2] = @($incomplete)
 if ((Find-NikkeCollectorRelease ([version]'0.3.1') $cancel).Source -cne 'GitHub') {
@@ -109,7 +99,7 @@ catch {
     if ($_.Exception.GetBaseException() -isnot [OperationCanceledException] -or $script:requests.Count -ne 1) { throw }
 }
 finally { $script:cancelOnRequest.Dispose(); $script:cancelOnRequest = $null }
-'已验证 Gitee 优先、GitHub 回退、更新记录、无新版、取消和双源报错。'
+'已验证 Gitee 优先、GitHub 回退、无新版、取消和双源报错。'
 
 if ($ArchivePath) {
     $script:testArchive = (Get-Item -LiteralPath $ArchivePath).FullName

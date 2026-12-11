@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory,ParameterSetName='Readings')][string]$ReadingsArchive,
     [Parameter(Mandatory,ParameterSetName='LegLevels')][string]$LegLevelArchive,
     [Parameter(Mandatory,ParameterSetName='CoreLevels')][string]$CoreLevelArchive,
+    [Parameter(Mandatory,ParameterSetName='Outpost')][string]$OutpostArchive,
     [Parameter(Mandatory,ParameterSetName='SkillLevels')][string]$SkillArchive,
     [Parameter(ParameterSetName='SkillLevels')][string]$EarlierSkillArchive
 )
@@ -47,6 +48,23 @@ function Use-NikkeDetailEvidence {
         finally { $image.Dispose() }
     }
     finally { $buffer.Dispose(); $stream.Dispose() }
+}
+
+if ($PSCmdlet.ParameterSetName -ceq 'Outpost') {
+    . (Join-Path $project 'src\AccountResources.ps1')
+    $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $OutpostArchive).Path)
+    try {
+        Use-NikkeDetailEvidence $archive '*-Read-Outpost-Crop-*.png' {
+            param($image)
+            $rates = Read-NikkeOutpostRates $image
+            if ($rates.credit -ne 1062 -or $rates.battleData -ne 10752 -or $rates.coreDust -ne 106) {
+                throw "前哨基地应读为 1062/10752/106，实测 $($rates.Values -join '/')。"
+            }
+        } -Origin @(1315,615)
+    }
+    finally { $archive.Dispose() }
+    '前哨基地原图回归通过，信用点 1062，战斗数据辑 10752，芯尘 106。'
+    return
 }
 
 if ($PSCmdlet.ParameterSetName -ceq 'SkillLevels') {
