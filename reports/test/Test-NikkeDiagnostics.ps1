@@ -80,8 +80,9 @@ try {
     Save-NikkeClosedDiagnosticArchive $run $captureRoot $messages.ToArray()
     $zip = [IO.Compression.ZipFile]::OpenRead($file)
     try {
-        if ($zip.Entries.Count -ne 8 -or -not $zip.GetEntry('run.txt') -or -not $zip.GetEntry('capture.log')) {
-            throw '诊断包应包含清单、日志、两组局部图与缩略图、一张页面失败整图和一张搜索框局部图。'
+        if ($zip.Entries.Count -ne 9 -or -not $zip.GetEntry('run.txt') -or -not $zip.GetEntry('capture.log') -or
+            -not $zip.GetEntry('result.json')) {
+            throw '诊断包缺少本轮结果、运行清单、日志或原有失败证据。'
         }
         $crops = @($zip.Entries | Where-Object FullName -match '^(characters[/\\]00001-Read-Skills|resources[/\\]00001-Read-Outpost)-Crop-.*-1400x800\.png$')
         $previews = @($zip.Entries | Where-Object FullName -match '^(characters[/\\]00002-Read-Skills|resources[/\\]00002-Read-Outpost)-Preview-.*-1400x800\.jpg$')

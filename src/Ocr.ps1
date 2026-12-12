@@ -39,7 +39,11 @@ function Read-NikkeOcr {
     try {
         $operation = $script:OcrEngine.RecognizeAsync($bitmap)
         $task = $script:AsTask.MakeGenericMethod($script:OcrResultType).Invoke($null, @($operation))
-        $task.GetAwaiter().GetResult()
+        $result = $task.GetAwaiter().GetResult()
+        if ($null -ne $script:NikkeDiagnosticReads) {
+            $script:NikkeDiagnosticReads.Add([ordered]@{ method = 'ocr'; area = $Area; scale = $Scale; ink = [string]$Ink; text = $result.Text })
+        }
+        return $result
     }
     finally {
         $bitmap.Dispose()

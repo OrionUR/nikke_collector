@@ -122,7 +122,7 @@ function Test-NikkeListToggle {
 }
 
 function Get-NikkePage {
-    param([System.Drawing.Bitmap]$Image, [string]$Expected, [ref]$FailureDetail)
+    param([System.Drawing.Bitmap]$Image, [string]$Expected, [ref]$FailureDetail, [ref]$FailureRegions)
     switch ($Expected) {
         { $_ -in @('ResourceLobby','Inventory','Consumables','Materials','InventoryDetail','Outpost') } {
             return Get-NikkeResourcePage @PSBoundParameters
@@ -228,7 +228,12 @@ function Get-NikkePage {
         }
         'Collection' {
             $badge = $null
-            try { $badge = Read-NikkeCollectionBadge $Image }
+            $previousReads = $script:NikkeDiagnosticReads
+            $badgeReads = if ($script:NikkeCaptureDiagnostics) { ,([Collections.Generic.List[object]]::new()) }
+            try {
+                if ($null -ne $badgeReads) { $script:NikkeDiagnosticReads = $badgeReads }
+                $badge = Read-NikkeCollectionBadge $Image
+            }
             catch [FormatException] {
                 $badgeFailure = $_.Exception.Message
                 $titleReads = ''
@@ -241,6 +246,7 @@ function Get-NikkePage {
                     return
                 }
             }
+            finally { $script:NikkeDiagnosticReads = $previousReads }
             $backReads = ''
             if (-not (Test-NikkeText $Image @(75,1336,77,49) '返回' -FailedReads ([ref]$backReads))) {
                 $wideBack = Read-NikkeText $Image @(61,1329,92,59) 3
@@ -251,7 +257,7 @@ function Get-NikkePage {
                     return
                 }
             }
-            return [pscustomobject]@{ Page = $Expected; CollectionBadge = $badge }
+            return [pscustomobject]@{ Page = $Expected; CollectionBadge = $badge; CollectionReads = $badgeReads }
         }
     }
 }
@@ -276,6 +282,7 @@ function Wait-NikkePage {
     $recordFailure = $script:NikkeCaptureDiagnostics -and -not $NoDiagnostic -and (-not $Quick -or $Expected -ne 'Search')
     $lastFrame = $null
     $failureDetail = $null
+    $failureRegions = $null
     $blocker = $null
     $detailTabArea = if ($Expected -in @('Equipment','Skills')) { [Drawing.Rectangle]::new(2141,879,119,84) }
     $canResume = {
@@ -303,6 +310,7 @@ function Wait-NikkePage {
             $accepted = $false
             try {
                 $failureDetail = $null
+                $failureRegions = $null
                 $previousBlocker = $blocker
                 $blocker = if ($detailTabArea) { [NikkeCollector.Desktop]::FindWindowObstruction($frame,$detailTabArea) }
                 $observation = if ($blocker) {
@@ -312,7 +320,7 @@ function Wait-NikkePage {
                         Write-Information -MessageData $failureDetail -InformationAction Continue
                     }
                 } else {
-                    Get-NikkePage $frame.Image $Expected -FailureDetail ([ref]$failureDetail)
+                    Get-NikkePage $frame.Image $Expected -FailureDetail ([ref]$failureDetail) -FailureRegions ([ref]$failureRegions)
                 }
                 if ($null -ne $observation) {
                     if ($Part -and $observation.Part -cne $Part) {
@@ -328,11 +336,17 @@ function Wait-NikkePage {
                             if ($resumed) {
                                 $frame.Dispose()
                                 $frame = $observation.Frame = $resumed
-                                if ($Expected -eq 'Collection') { $observation.CollectionBadge = $null }
+                                if ($Expected -eq 'Collection') {
+                                    $observation.CollectionBadge = $null
+                                    if ($observation.PSObject.Properties['CollectionReads']) { $observation.CollectionReads = $null }
+                                }
                             }
                             if ($script:NikkeCaptureDiagnostics -and -not $NoDiagnostic -and -not $Quick -and $Expected -ne 'Search') {
                                 $label = if ($Part) { "$Expected-$Part" } else { $Expected }
                                 Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $frame $label
+                                if ($observation.InventoryEvidence) {
+                                    Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics '物品栏页面' 'confirmed' $observation.InventoryEvidence $observation.Tab $frame $script:NikkeInventoryDiagnosticRegions
+                                }
                             }
                             $accepted = $true
                             return $observation
@@ -363,12 +377,12 @@ function Wait-NikkePage {
             Start-Sleep -Milliseconds 200
         } while ($timeout.Elapsed.TotalSeconds -lt $limit)
         if ($lastFrame) {
-            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $lastFrame "Waiting-$Expected" -Failure -Detail $failureDetail
+            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $lastFrame "Waiting-$Expected" -Failure -Detail $failureDetail -Regions $failureRegions
         }
     }
     catch {
         if ($lastFrame -and $_.Exception.GetBaseException() -isnot [OperationCanceledException]) {
-            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $lastFrame "Error-$Expected" -Failure -Detail $failureDetail
+            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $lastFrame "Error-$Expected" -Failure -Detail $failureDetail -Regions $failureRegions
         }
         throw
     }
@@ -648,6 +662,7 @@ function Invoke-NikkeRolePages {
                 $owned.Add($alternate.Frame)
                 $role.Collection | Add-Member -NotePropertyName AlternateFrame -NotePropertyValue $alternate.Frame
                 $role.Collection | Add-Member -NotePropertyName AlternateBadge -NotePropertyValue $alternate.CollectionBadge
+                $role.Collection | Add-Member -NotePropertyName AlternateReads -NotePropertyValue $alternate.CollectionReads
             }
             $detail = Move-NikkePage $role.Collection @(103,1358) 'Equipment' $Cancellation -SameRole $signature
         }

@@ -162,6 +162,12 @@ function Read-NikkeIdentityEvidence {
     $name = $null
     if ($remaining.Count -eq 1 -and $remaining[0].Matches -ge 2) { $name = $script:NameLabels[$remaining[0].Key] }
     $labels = @($Candidates | ForEach-Object { $script:NameLabels[$_] }) -join ' / '
+    if ($script:NikkeCaptureDiagnostics -and $Page.Frame.Image) {
+        $read = [ordered]@{ candidates = $labels; squad = $squad.Reads; element = $element; weapon = $weapon }
+        $area = [Drawing.Rectangle]::new(2136,(768 + $Page.OffsetY),340,115)
+        $status = if ($name) { 'confirmed' } else { 'unconfirmed' }
+        Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics '身份特征' $status $read $name $Page.Frame $area
+    }
     return [pscustomobject]@{
         Name = $name
         Detail = "候选「$labels」，小队 OCR「$($squad.Reads)」，主属性「$element」，武器类型「$weapon」。"

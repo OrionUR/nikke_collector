@@ -45,6 +45,7 @@ $seen = [Collections.Generic.HashSet[string]]::new()
 $skipRole = {
     param($name, $reason, $message)
     $skipped.Add([ordered]@{ name = $name; reason = $reason; detail = $message })
+    Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics '妮姬结果' 'skipped' $message ([ordered]@{ name = $name; reason = $reason })
     if ($reason -eq 'not_in_roster') { Complete-NikkeDiagnosticScope $script:NikkeCaptureDiagnostics }
     else { Complete-NikkeDiagnosticScope $script:NikkeCaptureDiagnostics $message }
 }
@@ -58,11 +59,12 @@ $readRole = {
         return
     }
     if (-not $seen.Add($record.name)) {
-        Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $role.Detail.Frame 'DuplicateRole' -Failure -Region $script:NikkeNameDiagnosticRegion
+        Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $role.Detail.Frame 'DuplicateRole' -Failure -Region $script:NikkeNameDiagnosticRegion -CropOnly
         & $skipRole $record.name 'read_error' "同一轮重复识别到 $($record.name)。"
         return
     }
     $records.Add($record)
+    Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics '妮姬结果' 'collected' $null $record
     Write-Information -MessageData ([pscustomobject]@{
         Message = "已读取 $($record.name)"
     }) -InformationAction Continue

@@ -329,6 +329,9 @@ function Read-NikkeStarLevel {
     }
     $area = [Drawing.Rectangle]::new(2428,234,58,62)
     $purple = [NikkeCollector.Raster]::CountPurple($Image, $area)
+    if ($null -ne $script:NikkeDiagnosticReads) {
+        $script:NikkeDiagnosticReads.Add([ordered]@{ method = 'star-pixels'; gold = $gold; purple = $purple; baseStars = $base })
+    }
     if ($purple -lt 170) { return @{ Stars = $base; Display = "$base 星" } }
     if ($base -ne 3) { throw '核心强化标志与基础星级不一致。' }
     $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, [Drawing.Rectangle]::new(2433,248,43,29), 'White'))
@@ -384,6 +387,13 @@ function Read-NikkeGlyph {
             $best = $profile.Name
         }
         elseif ($distance -lt $second) { $second = $distance }
+    }
+    if ($null -ne $script:NikkeDiagnosticReads) {
+        $script:NikkeDiagnosticReads.Add([ordered]@{
+            method = 'glyph'; best = $best
+            distance = $(if (-not [double]::IsInfinity($lowest)) { [Math]::Round($lowest,4) })
+            nextDistance = $(if (-not [double]::IsInfinity($second)) { [Math]::Round($second,4) })
+        })
     }
     if ($lowest -gt 0.23 -or $second - $lowest -lt 0.034) {
         throw ('数字字形不明确（最佳匹配 {0}，距离 {1:N3}，次佳距离 {2:N3}）。' -f $best,$lowest,$second)
@@ -521,13 +531,26 @@ function Read-NikkeAffix {
 }
 
 function Read-NikkeGearRow {
-    param($Observation, [int]$Center)
+    param($Observation, [int]$Center, [string]$Field = '装备词条')
+    $read = {
+        param($page)
+        Read-NikkeAffix $page.Frame.Image $Center
+    }
+    $readFrame = {
+        param($frame)
+        $page = [pscustomobject]@{ Frame = $frame }
+        if ($script:NikkeCaptureDiagnostics) {
+            $area = [Drawing.Rectangle]::new(1086,($Center - 20),404,42)
+            return Invoke-NikkeDiagnosticRead $script:NikkeCaptureDiagnostics $Field $page $area $read
+        }
+        return & $read $page
+    }
     try {
-        $value = Read-NikkeAffix $Observation.Frame.Image $Center
+        $value = & $readFrame $Observation.Frame
     }
     catch {
         if (-not $Observation.AlternateFrame) { throw }
-        $value = Read-NikkeAffix $Observation.AlternateFrame.Image $Center
+        $value = & $readFrame $Observation.AlternateFrame
     }
     if ($null -ne $value) { return ,$value }
 }
@@ -552,6 +575,9 @@ function Read-NikkeGearCardLevel {
             }
             try {
                 $level = -join ($glyphs | ForEach-Object { Read-NikkeGlyph $_ $script:GlyphProfiles.gearLevel })
+                if ($script:NikkeCaptureDiagnostics) {
+                    Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics "$Part/装备卡面" 'observed' $context $level $detail.Frame $rectangle
+                }
                 if ($level -cmatch '^0[0-5]$') { $level }
                 else { $failures += "$($context)装备等级读数 $level 超出范围。" }
             }
@@ -600,7 +626,14 @@ function Read-NikkeGearLevel {
 
     # A conflicting card can still have a valid-looking level. Check the larger card in the popup.
     $retryLevels = @($popup.Frame,$popup.AlternateFrame | ForEach-Object {
-        if ($_ -and $_.Image) { Read-NikkePopupCardLevel $_.Image $popup.CloseY }
+        if ($_ -and $_.Image) {
+            $level = Read-NikkePopupCardLevel $_.Image $popup.CloseY
+            if ($script:NikkeCaptureDiagnostics) {
+                $area = [Drawing.Rectangle]::new(1215,($popup.CloseY + 157),30,42)
+                Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics "$Part/装备卡面补读" 'observed' $null $level $_ $area
+            }
+            $level
+        }
     } | Select-Object -Unique)
     if (-not $retryLevels.Count -and $Part -ceq '腿部') {
         try { $retryLevels = @(Read-NikkeGearCardLevel $Role $Part -TrimTop) }
@@ -620,43 +653,62 @@ function Read-NikkeGearLevel {
     throw $failure
 }
 
+function Read-NikkeSkillLevel {
+    param([Drawing.Bitmap]$Image, [Drawing.Rectangle]$Rectangle, [int]$Index)
+    $minHeight = [Math]::Ceiling($rectangle.Height * 0.7)
+    $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, $rectangle, 'White') |
+        Where-Object { $_.Bounds.Height -ge $minHeight })
+    if ($null -ne $script:NikkeDiagnosticReads) {
+        $boxes = @(foreach ($box in $glyphs.Bounds) { ,@($box.X,$box.Y,$box.Width,$box.Height) })
+        $script:NikkeDiagnosticReads.Add([ordered]@{ method = 'segments'; count = $glyphs.Count; boxes = $boxes })
+    }
+    $number = $null
+    try {
+        if ($glyphs.Count -eq 1) {
+            try { $number = Read-NikkeGlyph $glyphs[0] $script:GlyphProfiles.skills }
+            catch {
+                $sample = $script:GlyphProfiles.skillLargeEight
+                if ($index -ne 3 -or $glyphs[0].Bounds.Height -lt 19 -or -not $sample -or
+                    [NikkeCollector.Glyphs]::Distance($glyphs[0],$sample.shape,$sample.aspect) -gt 0.06) { throw }
+                # Keep the fallback separate so the larger 8 cannot compete with a confidently read 9.
+                $number = '8'
+                if ($null -ne $script:NikkeDiagnosticReads) {
+                    $script:NikkeDiagnosticReads.Add([ordered]@{ method = 'large-eight'; value = $number })
+                }
+            }
+        }
+        elseif ($glyphs.Count -eq 2) {
+            $first,$last = $glyphs.Bounds
+            $overlap = [Math]::Min($first.Bottom,$last.Bottom) - [Math]::Max($first.Top,$last.Top)
+            if ($last.Width -ge $last.Height * 0.75 -and
+                $last.Left - $first.Right -le [Math]::Ceiling($rectangle.Height * 0.4) -and
+                $overlap -ge [Math]::Min($first.Height,$last.Height) * 0.75 -and
+                (Read-NikkeGlyph $glyphs[0] $script:GlyphProfiles.skills) -ceq '1') {
+                $number = '10'
+            }
+        }
+    }
+    catch { throw "第 $index 个技能。$($_.Exception.GetBaseException().Message)" }
+    if ($number -notmatch '^(?:[1-9]|10)$') {
+        throw "无法确认第 $index 个技能等级（有效字形 $($glyphs.Count)，读数 $number）。"
+    }
+    return [int]$number
+}
+
 function Read-NikkeSkills {
-    param([System.Drawing.Bitmap]$Image, [int]$OffsetY)
+    param([System.Drawing.Bitmap]$Image, [int]$OffsetY, $Frame)
     $index = 0
     foreach ($area in $script:SkillAreas) {
         $index++
         $rectangle = [Drawing.Rectangle]::new($area[0],($area[1] + $OffsetY),$area[2],$area[3])
-        $minHeight = [Math]::Ceiling($rectangle.Height * 0.7)
-        $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, $rectangle, 'White') |
-            Where-Object { $_.Bounds.Height -ge $minHeight })
-        $number = $null
-        try {
-            if ($glyphs.Count -eq 1) {
-                try { $number = Read-NikkeGlyph $glyphs[0] $script:GlyphProfiles.skills }
-                catch {
-                    $sample = $script:GlyphProfiles.skillLargeEight
-                    if ($index -ne 3 -or $glyphs[0].Bounds.Height -lt 19 -or -not $sample -or
-                        [NikkeCollector.Glyphs]::Distance($glyphs[0],$sample.shape,$sample.aspect) -gt 0.06) { throw }
-                    # Keep the fallback separate so the larger 8 cannot compete with a confidently read 9.
-                    $number = '8'
-                }
-            }
-            elseif ($glyphs.Count -eq 2) {
-                $first,$last = $glyphs.Bounds
-                $overlap = [Math]::Min($first.Bottom,$last.Bottom) - [Math]::Max($first.Top,$last.Top)
-                if ($last.Width -ge $last.Height * 0.75 -and
-                    $last.Left - $first.Right -le [Math]::Ceiling($rectangle.Height * 0.4) -and
-                    $overlap -ge [Math]::Min($first.Height,$last.Height) * 0.75 -and
-                    (Read-NikkeGlyph $glyphs[0] $script:GlyphProfiles.skills) -ceq '1') {
-                    $number = '10'
-                }
+        if ($Frame -and $script:NikkeCaptureDiagnostics) {
+            $page = [pscustomobject]@{ Frame = $Frame }
+            Invoke-NikkeDiagnosticRead $script:NikkeCaptureDiagnostics "技能 $index" $page $rectangle {
+                param($observed)
+                Read-NikkeSkillLevel $observed.Frame.Image $rectangle $index
             }
         }
-        catch { throw "第 $index 个技能。$($_.Exception.GetBaseException().Message)" }
-        if ($number -notmatch '^(?:[1-9]|10)$') {
-            throw "无法确认第 $index 个技能等级（有效字形 $($glyphs.Count)，读数 $number）。"
-        }
-        [int]$number
+        else { Read-NikkeSkillLevel $Image $rectangle $index }
     }
 }
 
@@ -672,11 +724,21 @@ function Read-NikkeRecord {
     $stage = '姓名'
     $evidence = $Role.Detail.Frame
     $region = $script:NikkeNameDiagnosticRegion
+    $diagnostics = $script:NikkeCaptureDiagnostics
     try {
-        if (-not $name) { $name = Read-NikkeRoleName $Role $Cancellation }
+        if (-not $name) {
+            $name = if ($diagnostics) {
+                Invoke-NikkeDiagnosticRead $diagnostics '身份姓名' $Role.Detail $region { Read-NikkeRoleName $Role $Cancellation }
+            } else { Read-NikkeRoleName $Role $Cancellation }
+        }
         $stage = '星级'
-        $region = [Drawing.Rectangle]::new(2295,222,206,91)
-        $stars = Read-NikkeStarLevel $Role.Detail.Frame.Image
+        $region = [Drawing.Rectangle]::new(2306,232,183,72)
+        $stars = if ($diagnostics) {
+            Invoke-NikkeDiagnosticRead $diagnostics $stage $Role.Detail $region {
+                param($observed)
+                Read-NikkeStarLevel $observed.Frame.Image
+            }
+        } else { Read-NikkeStarLevel $Role.Detail.Frame.Image }
         $gear = [ordered]@{}
         $gearLevels = [ordered]@{}
         foreach ($part in $Role.Gear.Keys) {
@@ -687,10 +749,18 @@ function Read-NikkeRecord {
                 $evidence = $detail.Frame
                 $area = $script:GearLevelAreas[$part]
                 $region = [Drawing.Rectangle]::new(($area[0] - 18),($area[1] + $detail.OffsetY - 16),88,76)
-                $gearLevels[$part] = Read-NikkeGearLevel $Role $part
+                $gearLevels[$part] = if ($diagnostics) {
+                    Invoke-NikkeDiagnosticRead $diagnostics $stage $detail $null { Read-NikkeGearLevel $Role $part }
+                } else { Read-NikkeGearLevel $Role $part }
             }
             if ($null -eq $observation -or -not $observation.RowsY.Count) {
                 $gear[$part] = @($null, $null, $null)
+                if ($diagnostics) {
+                    $state = if ($observation) { 'no_affixes' } else { 'not_overloaded' }
+                    $badge = $script:GearBadgeAreas[$part]
+                    $badgeArea = [Drawing.Rectangle]::new($badge[0],($badge[1] + $Role.Detail.OffsetY),$badge[2],$badge[3])
+                    Write-NikkeDiagnosticObservation $diagnostics "$part/装备词条" $state $null $null $Role.Detail.Frame $badgeArea
+                }
                 continue
             }
             $rows = [Collections.Generic.List[object]]::new()
@@ -698,7 +768,7 @@ function Read-NikkeRecord {
                 $stage = "$part 第 $($rows.Count + 1) 条词条"
                 $evidence = if ($observation.AlternateFrame) { $observation.AlternateFrame } else { $observation.Frame }
                 $region = [Drawing.Rectangle]::new(1067,($center - 26),422,54)
-                $rows.Add((Read-NikkeGearRow $observation $center))
+                $rows.Add((Read-NikkeGearRow $observation $center $stage))
             }
             $gear[$part] = $rows.ToArray()
         }
@@ -706,18 +776,29 @@ function Read-NikkeRecord {
         if ($Role.Collection) {
             $stage = '收藏品'
             $evidence = $Role.Collection.Frame
+            $badgeReads = $Role.Collection.CollectionReads
             $region = [Drawing.Rectangle]::new(885,861,530,225)
             try { $collection = Read-NikkeCollection $Role.Collection.Frame.Image $Role.Collection.CollectionBadge }
             catch {
                 if (-not $Role.Collection.AlternateFrame) { throw }
                 $evidence = $Role.Collection.AlternateFrame
+                $badgeReads = $Role.Collection.AlternateReads
                 $collection = Read-NikkeCollection $evidence.Image $Role.Collection.AlternateBadge
             }
+            if ($diagnostics) {
+                $badgeArea = if ($collection.type -ceq 'favorite') { [Drawing.Rectangle]::new(895,875,260,85) }
+                    else { [Drawing.Rectangle]::new(960,960,224,42) }
+                Write-NikkeDiagnosticObservation $diagnostics $stage 'read' $badgeReads $collection $evidence $badgeArea
+            }
+        }
+        elseif ($diagnostics) {
+            $empty = [Drawing.Rectangle]::new(54,249,34,32)
+            Write-NikkeDiagnosticObservation $diagnostics '收藏品' 'not_equipped' $null $null $Role.Skills.Frame $empty
         }
         $stage = '技能等级'
         $evidence = $Role.Skills.Frame
         $region = [Drawing.Rectangle]::new(2205,(1056 + $Role.Skills.OffsetY),255,174)
-        $skills = @(Read-NikkeSkills $Role.Skills.Frame.Image $Role.Skills.OffsetY)
+        $skills = @(Read-NikkeSkills $Role.Skills.Frame.Image $Role.Skills.OffsetY -Frame $Role.Skills.Frame)
         return [ordered]@{
             name = $name
             starDisplay = $stars.Display
@@ -739,7 +820,7 @@ function Read-NikkeRecord {
             $region = $cause.Data['NikkeRoleIdentityRegion']
         }
         if ($script:NikkeCaptureDiagnostics -and $evidence) {
-            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$stage" -Failure -Region $region
+            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$stage" -Failure -Region $region -CropOnly
         }
         $failure = [FormatException]::new("$($stage)读取失败。$($cause.Message)")
         if ($name) { $failure.Data['NikkeRoleName'] = $name }

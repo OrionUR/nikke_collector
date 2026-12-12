@@ -336,7 +336,15 @@ function Invoke-NikkeSelectedNavigation {
                     $observed = $null
                     try {
                         $query = if ($result.Cards.Count -eq 1 -and -not $result.MoreCards) { $name } else { '' }
-                        $observed = Read-NikkeRoleName ([pscustomobject]@{ Detail = $detail }) $Cancellation -VerifySelection -VerifiedQuery $query
+                        if ($script:NikkeCaptureDiagnostics) {
+                            $observed = Invoke-NikkeDiagnosticRead $script:NikkeCaptureDiagnostics '候选身份' $detail $script:NikkeNameDiagnosticRegion {
+                                param($page)
+                                Read-NikkeRoleName ([pscustomobject]@{ Detail = $page }) $Cancellation -VerifySelection -VerifiedQuery $query
+                            }
+                        }
+                        else {
+                            $observed = Read-NikkeRoleName ([pscustomobject]@{ Detail = $detail }) $Cancellation -VerifySelection -VerifiedQuery $query
+                        }
                     }
                     catch [FormatException] {
                         $uncertain = $true
@@ -344,7 +352,7 @@ function Invoke-NikkeSelectedNavigation {
                         if ($script:NikkeCaptureDiagnostics) {
                             $region = $_.Exception.Data['NikkeRoleIdentityRegion']
                             if (-not $region) { $region = $script:NikkeNameDiagnosticRegion }
-                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $region -Detail $candidateDetail
+                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $region -CropOnly -Detail $candidateDetail
                         }
                     }
                     if ($observed -and (Get-NikkeNameKey $observed) -ceq (Get-NikkeNameKey $name)) {
@@ -361,7 +369,7 @@ function Invoke-NikkeSelectedNavigation {
                         $uncertain = $true
                         $identityIssue = "搜索结果的姓名与目标不一致。预期「$name」，实际读到「$observed」。"
                         if ($script:NikkeCaptureDiagnostics) {
-                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $script:NikkeNameDiagnosticRegion -Detail $candidateDetail
+                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $detail.Frame 'RoleIdentity' -Failure -Region $script:NikkeNameDiagnosticRegion -CropOnly -Detail $candidateDetail
                         }
                     }
                     $returned = Move-NikkePage $detail @(102,1358) 'Search' $Cancellation

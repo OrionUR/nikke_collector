@@ -15,9 +15,13 @@ $script:NikkeBoxNames = [ordered]@{
 $script:NikkeTimedBoxes = @('creditBox','battleDataBox','coreDustBox','growthSet')
 $script:NikkeRateDigits = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'resource-digits.json') -Raw -Encoding UTF8 |
     ConvertFrom-Json
+$script:NikkeInventoryDiagnosticRegions = @(
+    [Drawing.Rectangle]::new(0,28,140,48),
+    [Drawing.Rectangle]::new(900,117,556,177)
+)
 
 function Get-NikkeResourcePage {
-    param([Drawing.Bitmap]$Image, [string]$Expected, [ref]$FailureDetail)
+    param([Drawing.Bitmap]$Image, [string]$Expected, [ref]$FailureDetail, [ref]$FailureRegions)
     switch ($Expected) {
         'ResourceLobby' {
             if (-not [NikkeCollector.ResourceVision]::HasLobbyUnderline($Image)) {
@@ -57,7 +61,7 @@ function Get-NikkeResourcePage {
             if ($closeY) { return [pscustomobject]@{ Page = $Expected; CloseY = $closeY } }
         }
         default {
-            $active = foreach ($tab in @(
+            $active = @(foreach ($tab in @(
                 @{ Name = 'Consumables'; X = 950 },
                 @{ Name = 'Materials'; X = 1080 },
                 @{ Name = 'EquipmentTab'; X = 1216 },
@@ -65,17 +69,52 @@ function Get-NikkeResourcePage {
             )) {
                 $pixel = $Image.GetPixel($tab.X, 231)
                 if ($pixel.R -lt 95 -and $pixel.G -gt 120 -and $pixel.B -gt 155) { $tab.Name }
-            }
-            if (@($active).Count -eq 1 -and ($Expected -eq 'Inventory' -or $active -eq $Expected) -and
-                ((Read-NikkeText $Image @(0,28,140,48) 3) -eq '物品栏' -or
-                 (Read-NikkeText $Image @(0,28,140,48) 4) -eq '物品栏')) {
-                if ($active -in @('Consumables','Materials')) {
-                    $caption = if ($active -eq 'Consumables') { '消耗' } else { '材料' }
-                    $area = @(932,184,63,25)
-                    if ((Read-NikkeText $Image $area 4) -notlike "*$caption*" -and
-                        (Read-NikkeText $Image $area 4 Dark) -notlike "*$caption*") { return }
+            })
+            $titles = @(Read-NikkeText $Image @(0,28,140,48) 3)
+            if ('物品栏' -cnotin $titles) { $titles += Read-NikkeText $Image @(0,28,140,48) 4 }
+            $tabReads = if ($active.Count) { $active -join ' / ' } else { '无' }
+            if ('物品栏' -cnotin $titles) {
+                if ($null -ne $FailureDetail) {
+                    $FailureDetail.Value = "物品栏标题未通过校验。OCR「$($titles -join ' / ')」，高亮页签「$tabReads」。"
                 }
-                return [pscustomobject]@{ Page = $Expected; Tab = $active }
+                return
+            }
+            if ($null -ne $FailureRegions) { $FailureRegions.Value = $script:NikkeInventoryDiagnosticRegions }
+            if ($active.Count -ne 1 -or ($Expected -ne 'Inventory' -and $active[0] -cne $Expected)) {
+                if ($null -ne $FailureDetail) {
+                    $FailureDetail.Value = "物品栏页签未通过校验。预期「$Expected」，高亮页签「$tabReads」，标题 OCR「$($titles -join ' / ')」。"
+                }
+                return
+            }
+            $selected = $active[0]
+            $description = @()
+            $heading = @()
+            $label = @()
+            if ($selected -cin 'Consumables','Materials') {
+                $caption = if ($selected -ceq 'Consumables') { '消耗' } else { '材料' }
+                $area = @(932,184,63,25)
+                $description = @(Read-NikkeText $Image $area 4)
+                if ($description[0] -notlike "*$caption*") { $description += Read-NikkeText $Image $area 4 Dark }
+                if (-not ($description -like "*$caption*")) {
+                    $heading = @(Read-NikkeText $Image @(907,123,140,57) 3)
+                    if ('库存' -cnotin $heading) { $heading += Read-NikkeText $Image @(907,123,140,57) 4 Light }
+                    if ('库存' -cnotin $heading) {
+                        $labelArea = if ($selected -ceq 'Consumables') { @(966,247,48,21) } else { @(1090,241,68,32) }
+                        $label = @(Read-NikkeText $Image $labelArea 3)
+                        if ($caption -cnotin $label) { $label += Read-NikkeText $Image $labelArea 4 Dark }
+                    }
+                    $popup = Get-NikkeResourcePage $Image 'InventoryDetail'
+                    if ($popup -or ('库存' -cnotin $heading -and $caption -cnotin $label)) {
+                        if ($null -ne $FailureDetail) {
+                            $FailureDetail.Value = "物品栏标题 OCR「$($titles -join ' / ')」，高亮页签「$selected」，说明 OCR「$($description -join ' / ')」，库存标题 OCR「$($heading -join ' / ')」，页签 OCR「$($label -join ' / ')」，物品详情弹窗 $([bool]$popup)。"
+                        }
+                        return
+                    }
+                }
+            }
+            return [pscustomobject]@{
+                Page = $Expected; Tab = $selected
+                InventoryEvidence = [ordered]@{ title = $titles; highlightedTab = $selected; description = $description; heading = $heading; tabText = $label }
             }
         }
     }
@@ -166,7 +205,7 @@ function Read-NikkeSynchronizerLevel {
 }
 
 function Read-NikkeOutpostRates {
-    param([Drawing.Bitmap]$Image)
+    param([Drawing.Bitmap]$Image, $Frame)
     $rates = [ordered]@{}
     foreach ($entry in @(
         @{ Key = 'credit'; Ink = 'Gold'; Area = @(1377,646,46,29); AdditionalStrengths = @(134,136,110) },
@@ -185,12 +224,19 @@ function Read-NikkeOutpostRates {
             }
             catch { continue }
             if ($reads.Contains($value)) {
+                $reads.Add($value)
                 $rates[$entry.Key] = [long]$value
                 break
             }
             $reads.Add($value)
         }
-        if (-not $rates.Contains($entry.Key)) {
+        $confirmed = $rates.Contains($entry.Key)
+        if ($script:NikkeCaptureDiagnostics) {
+            $field = "前哨基地/$($script:NikkeMaterialNames[$entry.Key])"
+            $status = if ($confirmed) { 'read' } else { 'error' }
+            Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics $field $status $reads.ToArray() $rates[$entry.Key] $Frame $area -Image $Image
+        }
+        if (-not $confirmed) {
             throw "无法确认前哨基地的 $($script:NikkeMaterialNames[$entry.Key]) 产出（$($reads -join ' / ')）。"
         }
     }
@@ -250,9 +296,26 @@ function Test-NikkeInventoryRowsOverlap {
 function Read-NikkeResourcePageData {
     param(
         $Page, [Threading.CancellationToken]$Cancellation, [scriptblock]$Read,
-        [Drawing.Rectangle]$Region = [Drawing.Rectangle]::Empty
+        [Drawing.Rectangle]$Region = [Drawing.Rectangle]::Empty,
+        [Drawing.Rectangle[]]$EvidenceRegions
     )
-    try { return & $Read $Page }
+    if (-not $PSBoundParameters.ContainsKey('EvidenceRegions') -and $Region.Width -gt 0) {
+        $EvidenceRegions = @($Region)
+    }
+    $readPage = {
+        param($observed)
+        if ($script:NikkeCaptureDiagnostics) {
+            $field = switch ($observed.Page) {
+                'InventoryDetail' { '物品名称、数量与规格' }
+                'Outpost' { '前哨基地产出' }
+                'Equipment' { '同步器等级' }
+                default { $observed.Page }
+            }
+            return Invoke-NikkeDiagnosticRead $script:NikkeCaptureDiagnostics $field $observed $EvidenceRegions $Read
+        }
+        return & $Read $observed
+    }
+    try { return & $readPage $Page }
     catch {
         $first = $_.Exception.GetBaseException()
         if ($first -is [OperationCanceledException]) { throw }
@@ -265,7 +328,7 @@ function Read-NikkeResourcePageData {
                 throw "$($first.Message) 重试时无法确认原读取页面。"
             }
             $evidence = $retry.Frame
-            return & $Read $retry
+            return & $readPage $retry
         }
         catch {
             $cause = $_.Exception.GetBaseException()
@@ -276,7 +339,10 @@ function Read-NikkeResourcePageData {
                 $detail = if ($retry -and $first.Message -ne $cause.Message) { "首次读取。$($first.Message)" }
                 $failedRegion = if ($retry -and [object]::ReferenceEquals($evidence,$retry.Frame)) { $Region }
                     else { [Drawing.Rectangle]::Empty }
-                Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$($Page.Page)" -Failure -Detail $detail -Region $failedRegion
+                $crops = if ($failedRegion.Width -gt 0) {
+                    if ($EvidenceRegions.Count) { $EvidenceRegions } else { $failedRegion }
+                }
+                Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $evidence "Read-$($Page.Page)" -Failure -Detail $detail -Regions $crops
             }
             throw
         }
@@ -330,8 +396,16 @@ function Read-NikkeInventoryTab {
                 }
             )
             foreach ($candidate in $candidates) {
+                if ($script:NikkeCaptureDiagnostics) {
+                    $cardRead = [ordered]@{ tab = $tab; kind = $candidate.Kind; hours = $candidate.Hours }
+                    Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics '物品候选' 'observed' $cardRead $null $current.Frame $candidate.Card
+                }
                 $detail = Open-NikkeInventoryCard $current $candidate.Card $Cancellation
                 try {
+                    $details = @([Drawing.Rectangle]::new(1028,($detail.CloseY + 224),504,88))
+                    if (-not $isMaterials -and -not $candidate.Hours) {
+                        $details += [Drawing.Rectangle]::new(1263,($detail.CloseY + 83),68,29)
+                    }
                     $item = Read-NikkeResourcePageData $detail $Cancellation {
                         param($observed)
                         $record = Read-NikkeInventoryDetail $observed -RequireResource -Materials:$isMaterials
@@ -353,7 +427,7 @@ function Read-NikkeInventoryTab {
                             throw "$name 的两个相同规格库存读数不一致。"
                         }
                         [pscustomobject]@{ kind = $kind; name = $name; hours = $hours; quantity = $record.Quantity }
-                    } -Region ([Drawing.Rectangle]::new(1005,($detail.CloseY + 63),555,271))
+                    } -Region ([Drawing.Rectangle]::new(1005,($detail.CloseY + 63),555,271)) -EvidenceRegions $details
                     if ($item) { $items["$($item.kind)/$($item.hours)"] = $item }
                     $next = Close-NikkeInventoryCard $detail $tab $Cancellation
                     $current.Frame.Dispose()
@@ -393,8 +467,8 @@ function Invoke-NikkeAccountCapture {
         $page = Move-NikkeAccountPage $page @(715,1196) 'Outpost' $Cancellation
         $outpost = Read-NikkeResourcePageData $page $Cancellation {
             param($observed)
-            Read-NikkeOutpostRates $observed.Frame.Image
-        } -Region ([Drawing.Rectangle]::new(1315,615,285,150))
+            Read-NikkeOutpostRates $observed.Frame.Image $observed.Frame
+        } -Region ([Drawing.Rectangle]::new(1315,615,285,150)) -EvidenceRegions @()
         $page = Move-NikkeAccountPage $page @(1602,176) 'ResourceLobby' $Cancellation
 
         & $OnProgress '正在读取物品栏的消耗和材料'

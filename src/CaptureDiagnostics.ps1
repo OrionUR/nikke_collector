@@ -1,10 +1,11 @@
 ﻿function New-NikkeDiagnosticRun {
-    param([version]$Version, [int]$Characters, [bool]$Resources)
+    param([version]$Version, [int]$Characters, [bool]$Resources, [string[]]$Names, [string[]]$SkippedNames)
     $directory = Join-Path ([IO.Path]::GetTempPath()) ('nikke-diagnostics-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($directory)
     return [pscustomobject]@{
         Directory = $directory; Started = [DateTimeOffset]::Now; Version = $Version
-        Characters = $Characters; Resources = $Resources
+        Characters = $Characters; Resources = $Resources; Names = @($Names); SkippedNames = @($SkippedNames)
+        Outcome = $null
     }
 }
 
@@ -21,7 +22,7 @@ function Remove-NikkeDiagnosticRun {
     $root = [IO.DirectoryInfo]::new($directory)
     if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '诊断暂存目录指向其他位置。' }
     foreach ($child in $root.GetDirectories()) {
-        if ($child.Name -cnotin @('characters','resources') -or
+        if ($child.Name -cnotin @('characters','resources','images') -or
             ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $child.GetDirectories().Count) {
             throw '诊断暂存目录包含无法清理的路径。'
         }
@@ -29,10 +30,90 @@ function Remove-NikkeDiagnosticRun {
     [IO.Directory]::Delete($directory,$true)
 }
 
+function Save-NikkeDiagnosticCrop {
+    param($State, [Drawing.Bitmap]$Image, [Drawing.Rectangle]$Area)
+    $area = [Drawing.Rectangle]::Intersect($Area, [Drawing.Rectangle]::new(0,0,$Image.Width,$Image.Height))
+    if ($area.Width -le 0 -or $area.Height -le 0) { throw '诊断截图的范围不在画面内。' }
+    $crop = $Image.Clone($area,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $buffer = [IO.MemoryStream]::new()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $crop.Save($buffer,[Drawing.Imaging.ImageFormat]::Png)
+        $bytes = $buffer.ToArray()
+        $name = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant() + '.png'
+        $path = Join-Path $State.ImageDirectory $name
+        if (-not [IO.File]::Exists($path)) { [IO.File]::WriteAllBytes($path,$bytes) }
+        [ordered]@{ file = "$($State.ImagePath)/$name"; area = @($area.X,$area.Y,$area.Width,$area.Height) }
+    }
+    finally { $sha.Dispose(); $buffer.Dispose(); $crop.Dispose() }
+}
+
+function Write-NikkeDiagnosticObservation {
+    param($State, [string]$Field, [string]$Status, $Read, $Value, $Frame,
+        [Drawing.Rectangle[]]$Regions, [Drawing.Bitmap]$Image)
+    if (-not $State -or $State.ObservationFailed) { return }
+    try {
+        if (-not $State.ObservationPath) {
+            $directory = [IO.Path]::GetFullPath($State.Directory).TrimEnd('\','/')
+            $parent = [IO.Path]::GetDirectoryName($directory)
+            $phase = [IO.Path]::GetFileName($directory)
+            $shared = $phase -cin 'characters','resources' -and
+                [IO.Path]::GetFileName($parent) -cmatch '^nikke-diagnostics-[a-f0-9]{32}$'
+            [void][IO.Directory]::CreateDirectory($directory)
+            $State.ObservationPath = Join-Path $directory 'observations.jsonl'
+            $State.ImageDirectory = Join-Path $(if ($shared) { $parent } else { $directory }) 'images'
+            $State.ImagePath = if ($shared) { 'images' } else { "$phase/images" }
+        }
+        if (-not $Image -and $Frame) { $Image = $Frame.Image }
+        $captureError = $null
+        $pictures = @(if ($Image -and $Regions.Count) {
+            try {
+                [void][IO.Directory]::CreateDirectory($State.ImageDirectory)
+                foreach ($area in $Regions) { Save-NikkeDiagnosticCrop $State $Image $area }
+            }
+            catch { $captureError = $_.Exception.GetBaseException().Message }
+        })
+        $view = $Frame.Viewport
+        $client = $Frame.Client
+        $record = [ordered]@{
+            time = [DateTimeOffset]::Now.ToString('o'); scope = $State.Subject; field = $Field; status = $Status
+            read = $Read; value = $Value; images = $pictures
+        }
+        if ($Image) { $record.screen = @($Image.Width,$Image.Height) }
+        if ($client) { $record.client = @($client.Width,$client.Height) }
+        if ($view -and $client) { $record.viewport = @(($view.X - $client.X),($view.Y - $client.Y),$view.Width,$view.Height) }
+        if ($captureError) { $record.imageError = $captureError }
+        $line = ConvertTo-Json -InputObject $record -Depth 10 -Compress
+        [IO.File]::AppendAllText($State.ObservationPath,($line + [Environment]::NewLine),[Text.UTF8Encoding]::new($false))
+    }
+    catch {
+        $State.ObservationFailed = $true
+        Write-Information -Tags 'NikkeDiagnostic' -MessageData "无法保存识别明细。$($_.Exception.GetBaseException().Message)" -InformationAction Continue
+    }
+}
+
+# Record recognition attempts for the selected operation and leave the returned value intact.
+function Invoke-NikkeDiagnosticRead {
+    param($State, [string]$Field, $Page, [Drawing.Rectangle[]]$Regions, [scriptblock]$Read)
+    if (-not $State) { return & $Read $Page }
+    $previous = $script:NikkeDiagnosticReads
+    $script:NikkeDiagnosticReads = [Collections.Generic.List[object]]::new()
+    try {
+        $value = & $Read $Page
+        Write-NikkeDiagnosticObservation $State $Field 'read' $script:NikkeDiagnosticReads.ToArray() $value $Page.Frame $Regions
+        return $value
+    }
+    catch {
+        Write-NikkeDiagnosticObservation $State $Field 'error' $script:NikkeDiagnosticReads.ToArray() $_.Exception.GetBaseException().Message $Page.Frame $Regions
+        throw
+    }
+    finally { $script:NikkeDiagnosticReads = $previous }
+}
+
 function Write-NikkeDiagnosticFrame {
     param(
         $State,$Frame,[string]$Page,[switch]$Failure,[string]$Detail,
-        [Drawing.Rectangle]$Region = [Drawing.Rectangle]::Empty,[switch]$CropOnly
+        [Drawing.Rectangle]$Region = [Drawing.Rectangle]::Empty,[switch]$CropOnly,[Drawing.Rectangle[]]$Regions
     )
     if (-not $State -or $State.WriteFailed) { return }
     $slot = if ($Failure) { 'FailureFrame' } else { 'ContextFrame' }
@@ -41,7 +122,7 @@ function Write-NikkeDiagnosticFrame {
         $State[$slot] = [pscustomobject]@{
             Image = $Frame.Image.Clone(); Source = $Frame; Page = $Page
             Client = $Frame.Client; Captured = [DateTimeOffset]::Now; Detail = $Detail; Region = $Region
-            CropOnly = [bool]$CropOnly
+            CropOnly = [bool]$CropOnly; Regions = $Regions
         }
         if ($previous) { $previous.Image.Dispose() }
     }
@@ -60,6 +141,12 @@ function Complete-NikkeDiagnosticScope {
     try {
         if (-not $Failure) { return }
         $detail = if ($failed) { $failed.Detail }
+        if ($failed.Regions.Count) {
+            Write-NikkeDiagnosticObservation $State $failed.Page 'error' $detail $Failure $failed.Source $failed.Regions -Image $failed.Image
+            $message = (@($State.Subject,$Failure,$detail,'局部截图见 observations.jsonl。') | Where-Object { $_ }) -join ' '
+            Write-Information -Tags 'NikkeDiagnostic' -MessageData $message -InformationAction Continue
+            return
+        }
         $layout = ''
         $location = ''
         $files = [Collections.Generic.List[string]]::new()
@@ -164,6 +251,13 @@ function Add-NikkeRoleFailureDiagnostics {
     }
 }
 
+function Set-NikkeDiagnosticOutcome {
+    param($Run, $Session, [string]$Status, [string]$Code, $StopRequest)
+    if ($Run) {
+        $Run.Outcome = [ordered]@{ status = $Status; code = $Code; capture = $Session; stopRequest = $StopRequest }
+    }
+}
+
 function Save-NikkeDiagnosticArchive {
     param($Run,[string]$Destination,[string[]]$Messages)
     $target = [IO.Path]::GetFullPath($Destination)
@@ -180,6 +274,11 @@ function Save-NikkeDiagnosticArchive {
     )
     [IO.File]::WriteAllLines((Join-Path $Run.Directory 'run.txt'),$details,$utf8)
     [IO.File]::WriteAllLines((Join-Path $Run.Directory 'capture.log'),$Messages,$utf8)
+    $report = [ordered]@{
+        version = [string]$Run.Version; started = $Run.Started.ToString('o'); selected = $Run.Names
+        skippedBeforeCapture = $Run.SkippedNames; resourceCapture = $Run.Resources; outcome = $Run.Outcome
+    }
+    [IO.File]::WriteAllText((Join-Path $Run.Directory 'result.json'),(ConvertTo-Json -InputObject $report -Depth 14 -Compress),$utf8)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $temporary = Join-Path ([IO.Path]::GetDirectoryName($target)) ('nikke-archive-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     try {

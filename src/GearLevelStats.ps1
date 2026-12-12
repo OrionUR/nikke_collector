@@ -87,10 +87,15 @@ function Read-NikkeGearStatLevel {
 
     $reading = $matches[0]
     $top = $Observation.CloseY + 151
+    $region = [Drawing.Rectangle]::new(1192,$top,238,($centers[1] + 20 - $top))
+    $summary = "$($reading.Type)，$($spec.fields[0]) $($reading.Values[0])，$($spec.fields[1]) $($reading.Values[1])"
+    if ($script:NikkeCaptureDiagnostics) {
+        Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics "$Part/装备弹窗能力值" 'observed' $summary $reading.Level $Frame $region
+    }
     return [pscustomobject]@{
         Level = $reading.Level
-        Summary = "$($reading.Type)，$($spec.fields[0]) $($reading.Values[0])，$($spec.fields[1]) $($reading.Values[1])"
+        Summary = $summary
         Frame = $Frame
-        Region = [Drawing.Rectangle]::new(1192,$top,238,($centers[1] + 20 - $top))
+        Region = $region
     }
 }

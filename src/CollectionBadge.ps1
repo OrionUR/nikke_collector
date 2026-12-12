@@ -2,9 +2,15 @@
     param([Drawing.Bitmap]$Image)
 
     $stars = [NikkeCollector.Raster]::CountFavoriteStars($Image)
+    if ($null -ne $script:NikkeDiagnosticReads) {
+        $script:NikkeDiagnosticReads.Add([ordered]@{ method = 'favorite-stars'; stars = $stars })
+    }
     if ($stars) { return [ordered]@{ type = 'favorite'; stage = $stars } }
 
     $quality = [NikkeCollector.Raster]::CollectionBadgeQuality($Image)
+    if ($null -ne $script:NikkeDiagnosticReads) {
+        $script:NikkeDiagnosticReads.Add([ordered]@{ method = 'badge-color'; quality = $quality })
+    }
     if (-not $quality) { throw [FormatException]::new('无法确认收藏品阶段徽标的颜色。') }
 
     $reads = [Collections.Generic.List[string]]::new()
