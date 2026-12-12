@@ -341,7 +341,8 @@ function Select-NikkeResultKind {
 }
 
 function Show-NikkeCharacters {
-    param($Result)
+    param($Session)
+    $Result = $Session.Characters
     $found = @{}
     $missed = @{}
     $changes = @{}
@@ -352,6 +353,9 @@ function Show-NikkeCharacters {
         $encoded = New-NikkeCharacterCode $captureHistoryPath $Result.characters $dictionary -FailedNames $failedNames
         foreach ($issue in $encoded.Issues) { Add-NikkeActivity $issue }
         $script:characterCode = $encoded.Code
+        # 历史记录读写失败不影响本轮已成功编码的角色。
+        $missing = $Result.characters.Count - $encoded.RecordCount
+        if ($missing -gt 0) { $Session.Issues += "$missing 名已读取的妮姬未能写入数据码。" }
         if ($encoded.Code) { Add-NikkeActivity "本轮数据码包含 $($encoded.RecordCount) 名妮姬。" }
         foreach ($name in $encoded.ChangedRecords.Keys) {
             try { $changes[$name] = @(Get-NikkeCharacterChanges $encoded.ChangedRecords[$name] $dictionary) }
@@ -359,7 +363,7 @@ function Show-NikkeCharacters {
         }
     }
     catch {
-        Add-NikkeActivity $_.Exception.GetBaseException().Message
+        $Session.Issues += "妮姬数据码生成失败。$($_.Exception.GetBaseException().Message)"
     }
 
     $roles = @(foreach ($name in $Result.requested) {
@@ -383,7 +387,8 @@ function Show-NikkeCharacters {
 }
 
 function Show-NikkeResources {
-    param($Result)
+    param($Session)
+    $Result = $Session.Resources
     $tables = Get-NikkeResourceTables $Result $resourceDictionary
     $log.SynchronizerResult.Text = "同步器 $($Result.synchronizerLevel)"
     $log.ResourceSummaryTable.ItemsSource = $tables.Summary
@@ -392,7 +397,7 @@ function Show-NikkeResources {
         $script:resourceCode = New-NikkeResourceCode $Result $resourceDictionary
     }
     catch {
-        Add-NikkeActivity $_.Exception.GetBaseException().Message
+        $Session.Issues += "资源数据码生成失败。$($_.Exception.GetBaseException().Message)"
     }
 }
 
@@ -520,37 +525,19 @@ function Start-NikkeCapture {
             $names = [string[]]@($names.Where({ $_ -notin $skipped }))
         }
     }
-    if (-not $resources -and -not $names.Count -and $skipped.Count) {
-        $script:activityLines.Clear()
-        Clear-NikkeDiagnostics
-        $script:characterCode = ''
-        $script:resourceCode = ''
-        Update-NikkeCodeDisplay
-        $ui.CountText.Text = ''
-        $ui.Progress.Visibility = 'Collapsed'
-        $ui.StatusText.Text = "本轮已跳过全部 $($skipped.Count) 名妮姬"
-        try {
-            $script:diagnosticRun = New-NikkeDiagnosticRun $version 0 $false -SkippedNames $skipped
-            Set-NikkeDiagnosticOutcome $script:diagnosticRun $null $ui.StatusText.Text ''
-            $script:activityLines.Add(('{0:HH:mm:ss.fff} {1}' -f [DateTimeOffset]::Now,$ui.StatusText.Text))
-        }
-        catch { Add-NikkeActivity "无法创建诊断目录。$($_.Exception.GetBaseException().Message)" }
-        Add-NikkeActivity $ui.StatusText.Text
-        Update-NikkeControls
-        return
-    }
-    if (-not $resources -and -not $names.Count) { return }
+    if (-not $resources -and -not $names.Count -and -not $skipped.Count) { return }
     $log.Activity.Items.Clear()
     foreach ($row in $script:updateLines) { [void]$log.Activity.Items.Add($row) }
     $script:activityLines.Clear()
     $script:captureLogActive = $true
     Clear-NikkeDiagnostics
     if ($historyError) { Add-NikkeActivity $historyError }
-    if ($skipped.Count) { Add-NikkeActivity "本轮按选择跳过 $($skipped.Count) 名妮姬。" }
     try { $script:diagnosticRun = New-NikkeDiagnosticRun $version $names.Count $resources -Names $names -SkippedNames $skipped }
     catch { Add-NikkeActivity "无法创建诊断目录。$($_.Exception.GetBaseException().Message)" }
     $log.ResultRoles.ItemsSource = $null
+    $log.RoleChangeOverview.Text = ''
     $log.RoleChangeOverview.Visibility = 'Collapsed'
+    $log.SynchronizerResult.Text = ''
     $log.ResourceSummaryTable.ItemsSource = $null
     $log.ResourceBoxTable.ItemsSource = $null
     $log.ResultKinds.Visibility = 'Collapsed'
@@ -564,6 +551,15 @@ function Start-NikkeCapture {
     $script:rolesProcessed = 0
     $script:resourcesRequested = $resources
     $ui.CountText.Text = if ($names.Count) { "已处理 0 / $($names.Count) 名" } else { '' }
+    if (-not $resources -and -not $names.Count) {
+        $ui.Progress.Visibility = 'Collapsed'
+        $ui.StatusText.Text = "本轮已跳过全部 $($skipped.Count) 名妮姬"
+        Add-NikkeActivity $ui.StatusText.Text
+        Set-NikkeDiagnosticOutcome $script:diagnosticRun $null $ui.StatusText.Text ''
+        $script:captureLogActive = $false
+        return
+    }
+    if ($skipped.Count) { Add-NikkeActivity "本轮按选择跳过 $($skipped.Count) 名妮姬。" }
     $ui.Progress.Maximum = [Math]::Max(1,$names.Count)
     $ui.Progress.Value = 0
     $ui.Progress.IsIndeterminate = -not $names.Count
@@ -742,8 +738,8 @@ $captureTimer.Add_Tick({
         if ($output.Count -ne 1) { throw '本轮采集未返回完整结果。' }
         $session = $output[0]
         Add-NikkeRoleFailureDiagnostics $script:activityLines $session.Characters.skipped
-        if ($session.Characters) { Show-NikkeCharacters $session.Characters }
-        if ($session.Resources) { Show-NikkeResources $session.Resources }
+        if ($session.Characters) { Show-NikkeCharacters $session }
+        if ($session.Resources) { Show-NikkeResources $session }
         foreach ($issue in $session.Issues) { Add-NikkeActivity $issue }
         Update-NikkeCodeDisplay
         if ($session.Characters -or $session.Resources) {
@@ -760,13 +756,13 @@ $captureTimer.Add_Tick({
         if ($session.Stopped) { Add-NikkeCaptureStopDetail $session.Stop }
         $ui.StatusText.Text = if ($session.Stopped) { '已停止本轮采集' }
             elseif ($session.Issues.Count) {
-                if ($session.Characters.characters.Count -or $session.Resources) { '部分采集完成，请查看运行日志' }
+                if ($ui.CodeBox.Text) { '部分采集完成，请查看运行日志' }
                 else { '采集失败，请查看运行日志' }
             }
             else { '采集完成' }
         if (-not $session.Stopped -and -not $session.Issues.Count) { $ui.Progress.Value = $ui.Progress.Maximum }
         if ($script:rolesRequested -and $script:resourcesRequested) {
-            $resourceProgress = if ($session.Resources) { '资源已完成' } else { '资源未完成' }
+            $resourceProgress = if ($script:resourceCode) { '资源已完成' } else { '资源未完成' }
             $ui.CountText.Text = "妮姬 $script:rolesProcessed / $script:rolesRequested · $resourceProgress"
         }
         Add-NikkeActivity $ui.StatusText.Text
@@ -795,10 +791,10 @@ $captureTimer.Add_Tick({
         Clear-NikkeCapturePause
         $ui.Progress.IsIndeterminate = $false
         Update-NikkeControls
-        if ($script:closeRequested -and -not $script:updatePending) {
+        if ($script:closeRequested) {
             try { Save-NikkeClosedDiagnosticArchive $script:diagnosticRun $settings $script:activityLines.ToArray() }
             catch { Add-NikkeActivity "关闭前无法保存诊断。$($_.Exception.GetBaseException().Message)" }
-            $dialog.Close()
+            if (-not $script:updatePending) { $dialog.Close() }
         }
         else {
             if ($dialog.WindowState -eq 'Minimized') { $dialog.WindowState = 'Normal' }

@@ -405,7 +405,11 @@ function Wait-NikkePage {
         Outpost = '防御前哨基地'
     }
     if ($blocker) { throw "等待 $($description[$Expected]) 超时。$failureDetail" }
-    throw "等待 $($description[$Expected]) 超时。保留当前画面并停止点击。"
+    $message = "等待 $($description[$Expected]) 超时。保留当前画面并停止点击。"
+    if ($Expected -in 'Inventory','Consumables','Materials','InventoryDetail') {
+        throw [FormatException]::new($message)
+    }
+    throw $message
 }
 
 function Move-NikkePage {

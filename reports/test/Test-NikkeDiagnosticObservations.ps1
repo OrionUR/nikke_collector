@@ -79,6 +79,13 @@ try {
             throw '同一张消耗页误进材料页，或未返回可复核的拒绝理由和两块局部图。'
         }
 
+        # 用同一张消耗页回放等待材料页超时，保留真实页面校验、诊断和异常处理。
+        function Get-NikkeCaptureFrame {
+            $frame = [pscustomobject]@{ Image=$inventoryImage.Clone(); Client=$inventory.Frame.Client; Viewport=$inventory.Frame.Viewport }
+            $frame | Add-Member ScriptMethod Dispose { $this.Image.Dispose() }
+            return $frame
+        }
+        function Assert-NikkeRunning { param($Cancellation) $Cancellation.ThrowIfCancellationRequested() }
         $cases = @(
             @{ Name='characters'; Names=@('潘托姆'); Resources=$false; Ending='success'; Prefix='NK2.' }
             @{ Name='resources'; Names=@(); Resources=$true; Ending='success'; Prefix='NKR1.' }
@@ -87,7 +94,7 @@ try {
             @{ Name='stopped'; Names=@(); Resources=$true; Ending='stop'; Prefix='' }
         )
         foreach ($case in $cases) {
-            $run = New-NikkeDiagnosticRun ([version]'0.5.1') $case.Names.Count $case.Resources -Names $case.Names
+            $run = New-NikkeDiagnosticRun ([version]'0.5.2') $case.Names.Count $case.Resources -Names $case.Names
             try {
                 $session = Invoke-NikkeCaptureSession -Names $case.Names -Resources:$case.Resources -DiagnosticDirectory $run.Directory -Collector {
                     param([string[]]$Names,[switch]$AccountResources,[Threading.CancellationToken]$Cancellation,[string]$DiagnosticDirectory)
@@ -107,10 +114,12 @@ try {
                     if ($case.Ending -ceq 'stop') { throw [OperationCanceledException]::new('模拟中途停止') }
                     if ($case.Ending -ceq 'failure') {
                         foreach ($attempt in 1,2) {
-                            Write-NikkeDiagnosticFrame $script:NikkeCaptureDiagnostics $inventory.Frame 'Waiting-Inventory' -Failure -Detail $why -Regions $areas
-                            Complete-NikkeDiagnosticScope $script:NikkeCaptureDiagnostics '模拟等待物品栏超时。'
+                            try { $null = Wait-NikkePage ([IntPtr]::Zero) Materials $Cancellation -TimeoutSeconds 0 }
+                            catch {
+                                Complete-NikkeDiagnosticScope $script:NikkeCaptureDiagnostics $_.Exception.GetBaseException().Message
+                                if ($attempt -eq 2) { throw }
+                            }
                         }
-                        throw [FormatException]::new('模拟等待物品栏超时。')
                     }
                     [pscustomobject]@{
                         outpost = $rates; synchronizerLevel = 582
@@ -158,8 +167,9 @@ try {
                         $observed = @((Read-ArchiveText $resultZip 'resources/observations.jsonl') -split '\r?\n' | Where-Object { $_ } | ForEach-Object { ConvertFrom-Json $_ })
                         if (@($observed | Where-Object field -CLike '前哨基地/*').Count -ne 3) { throw '资源诊断丢失此前采集的产出读数。' }
                         if ($case.Ending -ceq 'failure') {
-                            $failures = @($observed | Where-Object field -CEQ 'Waiting-Inventory')
-                            if ($failures.Count -ne 2 -or $failures[0].images.Count -ne 2 -or $failures[1].images.Count -ne 2 -or
+                            $failures = @($observed | Where-Object field -CEQ 'Waiting-Materials')
+                            if (-not $result.outcome.capture.ResourceReadFailed -or $result.outcome.capture.Issues[0] -notmatch '材料页.*超时' -or
+                                $failures.Count -ne 2 -or $failures[0].images.Count -ne 2 -or $failures[1].images.Count -ne 2 -or
                                 ($failures[0].images.file -join '/') -cne ($failures[1].images.file -join '/') -or
                                 (Get-Item -LiteralPath $target).Length -gt $source.Length / 4 -or $result.outcome.capture.Resources) {
                                 throw '超时截图未裁剪去重，或资源失败没有隔离。'

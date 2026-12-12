@@ -1,0 +1,157 @@
+﻿[CmdletBinding()]
+param([string]$FrameDirectory)
+
+$ErrorActionPreference = 'Stop'
+if (-not $FrameDirectory) { $FrameDirectory = Join-Path $PSScriptRoot 'frames\v019-resources' }
+$project = Split-Path (Split-Path $PSScriptRoot)
+. (Join-Path $project 'src\Initialize.ps1')
+. (Join-Path $project 'src\Navigation.ps1')
+. (Join-Path $project 'src\AccountResources.ps1')
+. (Join-Path $project 'src\CaptureSession.ps1')
+. (Join-Path $project 'src\CaptureResults.ps1')
+. (Join-Path $project 'src\CaptureDiagnostics.ps1')
+. (Join-Path $project 'src\DataCode.ps1')
+$token = [Threading.CancellationToken]::None
+$normalize = [NikkeCollector.Desktop].GetMethod('NormalizeFrame',[Reflection.BindingFlags]'NonPublic,Static')
+$client = [Drawing.Rectangle]::new(0,0,2560,1440)
+$fixtureProfiles = Get-NikkeInventoryProfiles
+
+# Exercise the page and item readers without capturing the desktop or sending input.
+function Invoke-NikkeInput {}
+function Start-Sleep {}
+function Assert-NikkeRunning { param($Cancellation) $Cancellation.ThrowIfCancellationRequested() }
+function Get-NikkeCaptureFrame {
+    if ($script:sourceImage -and $Expected -eq 'Materials') {
+        if ($script:views -gt 6) { throw '没有正常结束物品栏遍历。' }
+        $script:scrollOffset = [Math]::Min(240,($step * $script:views))
+        $script:views++
+        return (New-GridFixture $script:scrollOffset).Frame
+    }
+    $image = [Drawing.Bitmap]::new((Join-Path $FrameDirectory "$fixture.png"))
+    $normalize.Invoke($null,@([IntPtr]::Zero,$client,$image))
+}
+function New-DetailFixture {
+    param([string]$Fixture)
+    Wait-NikkePage ([IntPtr]::Zero) InventoryDetail $token -TimeoutSeconds 0
+}
+function Open-NikkeInventoryCard {
+    param($Page,$Card)
+    $which = [int](($Card.X - 132) / 129)
+    New-DetailFixture "item-m$which"
+}
+function Close-NikkeInventoryCard { New-GridFixture $script:scrollOffset }
+
+$readText = (Get-Command Read-NikkeText).ScriptBlock
+function Read-NikkeText {
+    param($Image,$Area,$Scale=2,$Ink='Original')
+    if ($Area[0] -eq 1028 -and $Area[2] -eq 504 -and $script:dropHours -gt 0) {
+        $script:dropHours--
+        return '成长套组持有数:1'
+    }
+    if ($script:dropTitle -and $Area[0] -eq 0 -and $Area[1] -eq 28) { return '物品' }
+    & $readText $Image $Area $Scale $Ink
+}
+
+$eight = New-DetailFixture 'item-c10'
+$two = New-DetailFixture 'item-c15'
+$growth = New-DetailFixture 'item-c19'
+try {
+    $candidate = @{ Kind='creditBox'; Hours=8 }
+    $item = Read-NikkeInventoryItem $eight $candidate
+    if ($item.hours -ne 8 -or $item.quantity -ne 1 -or
+        (New-NikkeResourceCode @{ consumables=@($item) }) -cne 'NKR1.AAEAASQBFDOPCw') {
+        throw '8 小时信用点盒的数量、规格或资源码错误。'
+    }
+    $item = Read-NikkeInventoryItem $two @{ Kind='creditBox' }
+    if ($item.hours -ne 2 -or $item.quantity -ne 36) { throw '列表缺少小时数时未能从详情确认规格。' }
+    foreach ($bad in @(@{ Kind='creditBox'; Hours=8 },@{ Kind='coreDustBox'; Hours=2 })) {
+        $fixture = 'item-c15'
+        $session = Invoke-NikkeCaptureSession -Resources -Collector {
+            Read-NikkeResourcePageData $two $token { param($detail) Read-NikkeInventoryItem $detail $bad }
+        } 6>$null
+        if ($session.Resources -or -not $session.ResourceReadFailed -or $session.Issues[0] -notmatch '小时数不一致|图标与详情不符') {
+            throw '资源盒规格或种类冲突后仍接受了错误物品。'
+        }
+    }
+    $fixture = 'item-c15'
+    $session = Invoke-NikkeCaptureSession -Resources -Collector {
+        Read-NikkeResourcePageData $eight $token {
+            param($detail)
+            if ($detail -eq $eight) { throw '模拟首帧识别失败。' }
+            Read-NikkeInventoryItem $detail @{ Kind='creditBox' }
+        }
+    } 6>$null
+    if ($session.Resources -or -not $session.ResourceReadFailed -or $session.Issues[0] -notmatch '原读取页面') {
+        throw '补读误接受相同关闭按钮位置的另一件物品。'
+    }
+    $fixture = 'item-c19'
+    foreach ($misses in 1,5,10) {
+        $script:dropHours = $misses
+        $session = Invoke-NikkeCaptureSession -Resources -Collector {
+            Read-NikkeResourcePageData $growth $token {
+                param($detail)
+                Read-NikkeInventoryItem $detail @{ Kind='growthSet' }
+            }
+        } 6>$null
+        if ($script:dropHours) { throw '成长套组缺少规格时提前结束了补读。' }
+        if ($misses -lt 10) {
+            if ($session.Resources.hours -ne 8 -or $session.Resources.quantity -ne 1) { throw '未能补读成长套组 8H。' }
+        }
+        elseif ($session.Resources -or -not $session.ResourceReadFailed -or $session.Issues[0] -notmatch '成长套组的小时数') {
+            throw '两帧均无小时数时应拒绝成长套组。'
+        }
+    }
+}
+finally { $eight.Frame.Dispose(); $two.Frame.Dispose(); $growth.Frame.Dispose() }
+
+$fixture = 'live-materials'
+$script:dropTitle = $true
+$session = Invoke-NikkeCaptureSession -Resources -Collector {
+    Wait-NikkePage ([IntPtr]::Zero) Materials $token -TimeoutSeconds 0
+} 6>$null
+$script:dropTitle = $false
+if ($session.Issues[0] -notmatch '材料页.*超时' -or (Get-NikkeCaptureFailureSummary $session) -cne '资源识别失败。') {
+    throw '物品栏实际超时路径没有触发识别失败提醒。'
+}
+
+# Use real card spacing, with the three target materials in the ninth row.
+function New-GridFixture {
+    param([int]$Offset)
+    $image = $sourceImage.Clone()
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+        $graphics.SetClip([Drawing.Rectangle]::new(0,320,2560,924))
+        $row = 0
+        foreach ($sourceRow in 1,3,2,4,3,2,1,4,$lastRow) {
+            $dest = [Drawing.Rectangle]::new(0,(320 + 129 * $row - $Offset),2560,129)
+            $graphics.DrawImage($sourceImage,$dest,0,(320 + 129 * $sourceRow),2560,129,[Drawing.GraphicsUnit]::Pixel)
+            $row++
+        }
+    }
+    finally { $graphics.Dispose() }
+    $frame = $normalize.Invoke($null,@([IntPtr]::Zero,$client,$image))
+    [pscustomobject]@{ Page='Materials'; Frame=$frame }
+}
+$sourceImage = [Drawing.Bitmap]::new((Join-Path $FrameDirectory 'live-materials.png'))
+try {
+    foreach ($step in 62,63,80,120) {
+        $script:views = 0
+        $lastRow = 0
+        $start = New-GridFixture 0
+        try { $items = Read-NikkeInventoryTab $start $fixtureProfiles.Materials $token }
+        finally { $start.Frame.Dispose() }
+        if ($items.Count -ne 3 -or $items['credit/'].quantity -ne 10283458 -or
+            $items['battleData/'].quantity -ne 42633823 -or $items['coreDust/'].quantity -ne 6622) {
+            throw "滚动 $step 像素时漏读末行材料。"
+        }
+    }
+    $step = 120
+    $lastRow = 2
+    $script:views = 0
+    $start = New-GridFixture 0
+    try { $items = Read-NikkeInventoryTab $start $fixtureProfiles.Materials $token }
+    finally { $start.Frame.Dispose() }
+    if ($items.Count -or $script:views -ne 4) { throw '未在滚动后画面不再移动时结束。' }
+}
+finally { $sourceImage.Dispose() }
+'已验证物品规格、补读错页、成长套组漏字、物品栏超时提醒、长列表及滚动到底。'

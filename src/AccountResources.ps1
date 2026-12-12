@@ -125,6 +125,7 @@ function Read-NikkeInventoryDetail {
     $area = @(1028,($Detail.CloseY + 224),504,88)
     $candidate = $null
     $arkSupplyCandidate = $null
+    $incompleteGrowthSet = $null
     $arkSupplyTitlePattern = '^方舟官方补给物资[丨Il1|]$'
     foreach ($spec in @(@(4,'Original'),@(3,'Original'),@(3,'SoftDark'),@(4,'SoftDark'),@(5,'Original'))) {
         $text = Read-NikkeText $Detail.Frame.Image $area $spec[0] $spec[1]
@@ -136,6 +137,7 @@ function Read-NikkeInventoryDetail {
         $candidate = [pscustomobject]@{ Name = $name; Quantity = $quantity }
         if (-not $RequireResource -or (Get-NikkeResourceKind $name -Materials:$Materials)) { return $candidate }
         if (-not $Materials -and $name -cmatch '^方舟官方补给物资[《》]?$') { $arkSupplyCandidate = $candidate }
+        if (-not $Materials -and $name -clike '成长套组*') { $incompleteGrowthSet = $name }
     }
     if ($arkSupplyCandidate) {
         # 整块识别会把末尾的 I 读成书名号，去掉持有数所在行再确认品名。
@@ -146,6 +148,9 @@ function Read-NikkeInventoryDetail {
                 return $arkSupplyCandidate
             }
         }
+    }
+    if ($incompleteGrowthSet) {
+        throw "无法确认成长套组的小时数（$incompleteGrowthSet）。"
     }
     if ($candidate) { return $candidate }
     throw "无法确认物品名称或持有数（$text）。"
@@ -159,8 +164,9 @@ function Get-NikkeResourceKind {
         }
         return
     }
-    if ($Name -cmatch '^成长套组[:：]?[1-9]\d?[Hh]$') { return 'growthSet' }
+    if ($Name -cmatch '^成长套组[:：]?[1-9]\d{0,2}[Hh]$') { return 'growthSet' }
     foreach ($entry in $script:NikkeBoxNames.GetEnumerator()) {
+        if ($entry.Key -ceq 'growthSet') { continue }
         if ($Name -ceq ($entry.Value -replace '\s+', '')) { return $entry.Key }
     }
 }
@@ -293,6 +299,20 @@ function Test-NikkeInventoryRowsOverlap {
     return $false
 }
 
+function Test-NikkeSameInventoryView {
+    param([object[]]$Previous, [object[]]$Current)
+    if ($Previous.Count -ne $Current.Count) { return $false }
+    for ($i = 0; $i -lt $Current.Count; $i++) {
+        $before = $Previous[$i]
+        $after = $Current[$i]
+        if ($before.Card.X -ne $after.Card.X -or [Math]::Abs($before.Card.Y - $after.Card.Y) -gt 1 -or
+            [NikkeCollector.ResourceVision]::IconDistance($before.Signature, $after.Signature) -ge 0.04) {
+            return $false
+        }
+    }
+    return $true
+}
+
 function Read-NikkeResourcePageData {
     param(
         $Page, [Threading.CancellationToken]$Cancellation, [scriptblock]$Read,
@@ -324,7 +344,8 @@ function Read-NikkeResourcePageData {
         $evidence = $Page.Frame
         try {
             $retry = Wait-NikkePage $Page.Frame.Window $Page.Page $Cancellation -SameRole $Page.Signature -Quick -NoDiagnostic
-            if (-not $retry -or -not (Test-NikkeFrameGeometry $retry.Frame $Page.Frame) -or $retry.CloseY -ne $Page.CloseY) {
+            if (-not $retry -or -not (Test-NikkeFrameGeometry $retry.Frame $Page.Frame) -or $retry.CloseY -ne $Page.CloseY -or
+                ($Page.Page -eq 'InventoryDetail' -and -not (Test-NikkeResumeFrame $Page $retry.Frame))) {
                 throw "$($first.Message) 重试时无法确认原读取页面。"
             }
             $evidence = $retry.Frame
@@ -350,6 +371,30 @@ function Read-NikkeResourcePageData {
     }
 }
 
+function Read-NikkeInventoryItem {
+    param($Detail, $Candidate, [switch]$Materials)
+    $record = Read-NikkeInventoryDetail $Detail -RequireResource -Materials:$Materials
+    $kind = Get-NikkeResourceKind $record.Name -Materials:$Materials
+    $names = if ($Materials) { $script:NikkeMaterialNames } else { $script:NikkeBoxNames }
+    if ($Candidate.Kind -and $Candidate.Kind -cne $kind) {
+        throw "物品栏图标与详情不符。预期「$($names[$Candidate.Kind])」，实际读到「$($record.Name)」。"
+    }
+    if (-not $kind) { return }
+
+    # 补读时也要从同一张详情图中取得规格和数量。
+    $hours = $null
+    if ($kind -eq 'growthSet') {
+        $hours = [int]([regex]::Match($record.Name, '(?i)\d+(?=H$)').Value)
+    }
+    elseif ($kind -in $script:NikkeTimedBoxes) {
+        $hours = Read-NikkeBoxHours $Detail.Frame.Image @(1263,($Detail.CloseY + 83),68,29) -KnownBox
+    }
+    if ($Candidate.Hours -and $Candidate.Hours -ne $hours) {
+        throw "$($record.Name) 的小时数不一致。列表 $($Candidate.Hours) 小时，详情 $hours 小时。"
+    }
+    [pscustomobject]@{ kind = $kind; name = $names[$kind]; hours = $hours; quantity = $record.Quantity }
+}
+
 function Read-NikkeInventoryTab {
     param($Page, [object[]]$Profiles, [Threading.CancellationToken]$Cancellation)
     $tab = $Page.Page
@@ -357,7 +402,7 @@ function Read-NikkeInventoryTab {
     $isMaterials = $tab -eq 'Materials'
     $items = [ordered]@{}
     $previousRows = @()
-    $views = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $previousTiles = @()
     $current = $null
     try {
         Invoke-NikkeInput $Page $Cancellation {
@@ -380,8 +425,9 @@ function Read-NikkeInventoryTab {
             if ($previousRows.Count -and -not (Test-NikkeInventoryRowsOverlap $previousRows $rows)) {
                 throw [FormatException]::new('滚动物品栏后没有确认相邻列表的重叠项。')
             }
-            $viewKey = ($rows | ForEach-Object { [Convert]::ToBase64String($_) }) -join '.'
-            if (-not $views.Add($viewKey)) { return $items }
+            # 最后一张完整卡片下方可能还有半行，通过滚动前后的位置和图标确认到底。
+            if (Test-NikkeSameInventoryView $previousTiles $tiles) { return $items }
+            $previousTiles = $tiles
             $previousRows = $rows
             $candidates = @(
                 foreach ($tile in $tiles) {
@@ -403,30 +449,18 @@ function Read-NikkeInventoryTab {
                 $detail = Open-NikkeInventoryCard $current $candidate.Card $Cancellation
                 try {
                     $details = @([Drawing.Rectangle]::new(1028,($detail.CloseY + 224),504,88))
-                    if (-not $isMaterials -and -not $candidate.Hours) {
+                    if (-not $isMaterials -and (-not $candidate.Kind -or $candidate.Kind -in $script:NikkeTimedBoxes)) {
                         $details += [Drawing.Rectangle]::new(1263,($detail.CloseY + 83),68,29)
                     }
                     $item = Read-NikkeResourcePageData $detail $Cancellation {
                         param($observed)
-                        $record = Read-NikkeInventoryDetail $observed -RequireResource -Materials:$isMaterials
-                        $kind = Get-NikkeResourceKind $record.Name -Materials:$isMaterials
-                        if (-not $kind) {
-                            if ($candidate.Kind) { throw "相近的资源图标未能通过详情确认（$($record.Name)）。" }
-                            return
-                        }
-                        $hours = $candidate.Hours
-                        if ($kind -eq 'growthSet') {
-                            $hours = [int]([regex]::Match($record.Name, '(?i)\d+(?=H$)').Value)
-                        }
-                        elseif ($kind -in $script:NikkeTimedBoxes -and -not $hours) {
-                            $hours = Read-NikkeBoxHours $observed.Frame.Image @(1263,($observed.CloseY + 83),68,29) -KnownBox
-                        }
-                        $key = "$kind/$hours"
-                        $name = if ($isMaterials) { $script:NikkeMaterialNames[$kind] } else { $script:NikkeBoxNames[$kind] }
+                        $record = Read-NikkeInventoryItem $observed $candidate -Materials:$isMaterials
+                        if (-not $record) { return }
+                        $key = "$($record.kind)/$($record.hours)"
                         if ($items.Contains($key) -and $items[$key].quantity -ne $record.Quantity) {
-                            throw "$name 的两个相同规格库存读数不一致。"
+                            throw "$($record.name) 的两个相同规格库存读数不一致。"
                         }
-                        [pscustomobject]@{ kind = $kind; name = $name; hours = $hours; quantity = $record.Quantity }
+                        $record
                     } -Region ([Drawing.Rectangle]::new(1005,($detail.CloseY + 63),555,271)) -EvidenceRegions $details
                     if ($item) { $items["$($item.kind)/$($item.hours)"] = $item }
                     $next = Close-NikkeInventoryCard $detail $tab $Cancellation
@@ -435,7 +469,7 @@ function Read-NikkeInventoryTab {
                 }
                 finally { $detail.Frame.Dispose() }
             }
-            if (($isMaterials -and $items.Count -eq $script:NikkeMaterialNames.Count) -or $tiles[-1].Card.Y -lt 1040) {
+            if ($isMaterials -and $items.Count -eq $script:NikkeMaterialNames.Count) {
                 return $items
             }
             Invoke-NikkeInput $current $Cancellation {

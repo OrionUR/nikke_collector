@@ -95,6 +95,22 @@ foreach ($width in 2560,1920,3840) {
         }
     }
     foreach ($case in @(
+        @{ File='item-c10'; Kind='creditBox'; Hours=8; Quantity=1 },
+        @{ File='item-c11'; Kind='coreDustBox'; Hours=2; Quantity=15 },
+        @{ File='item-c13'; Kind='battleDataBox'; Hours=2; Quantity=15 },
+        @{ File='item-c15'; Kind='creditBox'; Hours=2; Quantity=36 }
+    )) {
+        Use-ResourceFixture $case.File {
+            param($image)
+            $detail = Get-NikkePage $image 'InventoryDetail'
+            $detail | Add-Member Frame ([pscustomobject]@{ Image = $image })
+            $item = Read-NikkeInventoryItem $detail $case
+            if ($item.kind -cne $case.Kind -or $item.hours -ne $case.Hours -or $item.quantity -ne $case.Quantity) {
+                throw "$width $($case.File) 资源盒规格或数量不符。"
+            }
+        }
+    }
+    foreach ($case in @(
         @{ File='item-c5'; Name='30天成长补给箱' },
         @{ File='item-c8'; Name='挑战者成长宝箱' },
         @{ File='item-c9'; Name='方舟官方补给物资I' },

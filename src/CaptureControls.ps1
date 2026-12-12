@@ -23,7 +23,7 @@ function Test-NikkeResumeFrame {
         'Search' { ,@(994,393,440,50); ,@(110,520,2350,650) }
         { $_ -in 'List','PlainList' } { ,@(970,256,442,57); ,@(110,510,2350,660) }
         { $_ -in 'Inventory','Consumables','Materials' } { ,@(124,325,2280,868) }
-        'InventoryDetail' { ,@(1028,($Page.CloseY + 224),504,88) }
+        'InventoryDetail' { ,@(1028,($Page.CloseY + 224),504,88); ,@(1263,($Page.CloseY + 83),68,29) }
         'Gear' { ,@(950,($Page.CloseY + 36),655,540) }
         'Collection' { ,@(930,880,480,190) }
     })
