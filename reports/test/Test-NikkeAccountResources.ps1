@@ -1,5 +1,8 @@
 ﻿[CmdletBinding()]
-param([string]$FrameDirectory, [string]$CoreDustDiagnostic)
+param(
+    [string]$FrameDirectory, [string]$CoreDustDiagnostic,
+    [string]$BattleDataDiagnostic, [string]$OutpostDiagnostic
+)
 
 $ErrorActionPreference = 'Stop'
 if (-not $FrameDirectory) { $FrameDirectory = Join-Path $PSScriptRoot 'frames\v019-resources' }
@@ -60,34 +63,91 @@ function Use-ResourceFixture {
     }
 }
 
-if ($CoreDustDiagnostic) {
-    # v0.5.2 反馈包中的列表卡片和对应弹窗。测试直接读取 ZIP，不导出玩家截图。
+function Read-BoxCandidateFixture {
+    param($Archive, [string]$File, [string]$ExpectedKind)
+    Use-ResourceFixture $File -Archive $Archive -Test {
+        param($image)
+        $signature = [NikkeCollector.ResourceVision]::DescribeIcon($image,[Drawing.Rectangle]::new(0,0,104,104))
+        $kind = Find-NikkeInventoryKind $signature $profiles.Consumables
+        $hours = Read-NikkeBoxHours $image @(32,12,63,23) -Optional -KnownBox:([bool]$kind)
+        if ($kind -cne $ExpectedKind -or $hours -ne 12) { throw "$width $ExpectedKind 列表误判为 $kind / $hours 小时。" }
+        @{ Kind = $kind; Hours = $hours }
+    }
+}
+
+# 两份同名反馈包分别包含芯尘盒和战斗数据辑盒的完整弹窗，按卡片裁图的哈希区分。
+foreach ($case in @(
+    @{ Path=$CoreDustDiagnostic; Kind='coreDustBox'; Quantity=21; Code='NKR1.AAEAATUVecSMQg'
+       Icon='67a30f5d498bf8e16911e58ca9b76ae659d1ce630fdf755e1fab5086a1a2c26f.png' },
+    @{ Path=$BattleDataDiagnostic; Kind='battleDataBox'; Quantity=9; Code='NKR1.AAEAAS0JbwCW1A'
+       Icon='fbd06377398341ce4e8c37f2ef162cd515501e06ff4b75f22d7463d2f225bf96.png' }
+)) {
+    if (-not $case.Path) { continue }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $CoreDustDiagnostic).FullName)
+    $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $case.Path).FullName)
     try {
         foreach ($width in 2560,1920,3840) {
-            $candidate = Use-ResourceFixture '67a30f5d498bf8e16911e58ca9b76ae659d1ce630fdf755e1fab5086a1a2c26f.png' -Archive $zip -Test {
-                param($image)
-                $signature = [NikkeCollector.ResourceVision]::DescribeIcon($image,[Drawing.Rectangle]::new(0,0,104,104))
-                $kind = Find-NikkeInventoryKind $signature $profiles.Consumables
-                $hours = Read-NikkeBoxHours $image @(32,12,63,23) -Optional -KnownBox:([bool]$kind)
-                if ($kind -cne 'coreDustBox' -or $hours -ne 12) { throw "$width 芯尘盒列表误判为 $kind / $hours 小时。" }
-                @{ Kind = $kind; Hours = $hours }
+            $candidate = Read-BoxCandidateFixture $zip $case.Icon $case.Kind
+            if ($case.Kind -eq 'battleDataBox') {
+                $other = Read-BoxCandidateFixture $zip '12d2f42f423f9cb71d9ef9b46f8bef7559f63dad0b5703f99dadd7b1cf6b7723.png' 'coreDustBox'
             }
             Use-ResourceFixture '*-Read-InventoryDetail-*.png' -Archive $zip -Test {
                 param($image)
                 $detail = Get-NikkePage $image 'InventoryDetail'
                 $detail | Add-Member Frame ([pscustomobject]@{ Image = $image })
                 $item = Read-NikkeInventoryItem $detail $candidate
-                if ($item.kind -cne 'coreDustBox' -or $item.hours -ne 12 -or $item.quantity -ne 21 -or
-                    (New-NikkeResourceCode @{ consumables=@($item) }) -cne 'NKR1.AAEAATUVecSMQg') {
-                    throw "$width 芯尘盒详情或资源码不符。"
+                if ($item.kind -cne $case.Kind -or $item.hours -ne 12 -or $item.quantity -ne $case.Quantity -or
+                    (New-NikkeResourceCode @{ consumables=@($item) }) -cne $case.Code) {
+                    throw "$width $($case.Kind) 详情或资源码不符。"
                 }
+                if ($case.Kind -eq 'battleDataBox') {
+                    try {
+                        $null = Read-NikkeInventoryItem $detail $other
+                        throw '同为 12 小时的芯尘盒卡片与战斗数据辑盒详情被错误合并。'
+                    }
+                    catch { if ($_.Exception.Message -notlike '*物品栏图标与详情不符*') { throw } }
+                }
+                "已验证 ${width}px 诊断样张的 $($item.name) 12 小时 × $($item.quantity) 和资源码。"
             }
-            "已验证 ${width}px 诊断样张的芯尘盒 12 小时 × 21 和资源码。"
         }
     }
     finally { $zip.Dispose() }
+}
+
+if ($OutpostDiagnostic) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $OutpostDiagnostic).FullName)
+    $frame = [Drawing.Bitmap]::new(2560,1440,[Drawing.Imaging.PixelFormat]::Format32bppRgb)
+    try {
+        $entry = $zip.Entries | Where-Object { $_.FullName.Replace('\','/') -ceq 'resources/observations.jsonl' }
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try { $rows = @($reader.ReadToEnd() -split '\r?\n' | Where-Object { $_ } | ForEach-Object { ConvertFrom-Json $_ }) }
+        finally { $reader.Dispose() }
+        $section = @($rows | Where-Object field -CEQ 'Read-Outpost')
+        $attempts = @($rows | Where-Object field -CEQ '前哨基地/战斗数据辑')
+        if ($section.Count -ne 1 -or $attempts.Count -ne 2) { throw '缺少前哨基地完整产出区或两次读数的裁图。' }
+        # 诊断图已归一化。用产出区作底图，逐次还原首读和补读的蓝色数字，保留原始像素。
+        $width = 2560
+        foreach ($row in ($section + $attempts)) {
+            $crop = $row.images[0]
+            Use-ResourceFixture ([IO.Path]::GetFileName($crop.file)) -Archive $zip -Test {
+                param($image)
+                $g = [Drawing.Graphics]::FromImage($frame)
+                try {
+                    $dest = [Drawing.Rectangle]::new($crop.area[0],$crop.area[1],$image.Width,$image.Height)
+                    $g.DrawImage($image,$dest,0,0,$image.Width,$image.Height,[Drawing.GraphicsUnit]::Pixel)
+                }
+                finally { $g.Dispose() }
+            }
+            if ($row.field -ceq 'Read-Outpost') { continue }
+            $rates = Read-NikkeOutpostRates $frame
+            if ($rates.credit -ne 1041 -or $rates.battleData -ne 10514 -or $rates.coreDust -ne 104) {
+                throw '1920×1080 前哨基地产出回放不符。'
+            }
+        }
+        '已验证 1920×1080 前哨基地首读和补读的战斗数据辑产出 10514/M。'
+    }
+    finally { $frame.Dispose(); $zip.Dispose() }
 }
 
 $boxKinds = @{
