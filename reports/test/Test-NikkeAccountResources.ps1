@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$FrameDirectory)
+param([string]$FrameDirectory, [string]$CoreDustDiagnostic)
 
 $ErrorActionPreference = 'Stop'
 if (-not $FrameDirectory) { $FrameDirectory = Join-Path $PSScriptRoot 'frames\v019-resources' }
@@ -35,21 +35,59 @@ function Resize-ResourceFixture {
 }
 
 function Use-ResourceFixture {
-    param([string]$Name, [scriptblock]$Test)
-    $image = [Drawing.Bitmap]::new((Join-Path $FrameDirectory "$Name.png"))
-    $normalized = $image
+    param([string]$Name, [scriptblock]$Test, $Archive)
+    $image = $normalized = $stream = $null
     try {
+        if ($Archive) {
+            $entries = @($Archive.Entries | Where-Object Name -CLike $Name)
+            if ($entries.Count -ne 1) { throw "诊断包缺少唯一的样张 $Name。" }
+            $stream = $entries[0].Open()
+            $image = [Drawing.Bitmap]::new($stream)
+        }
+        else { $image = [Drawing.Bitmap]::new((Join-Path $FrameDirectory "$Name.png")) }
+        $normalized = $image
         if ($width -ne 2560) {
-            $small = Resize-ResourceFixture $image $width ([int]($width * 9 / 16))
-            try { $normalized = Resize-ResourceFixture $small 2560 1440 }
+            $small = Resize-ResourceFixture $image ([int]($image.Width * $width / 2560)) ([int]($image.Height * $width / 2560))
+            try { $normalized = Resize-ResourceFixture $small $image.Width $image.Height }
             finally { $small.Dispose() }
         }
         & $Test $normalized
     }
     finally {
-        if ($normalized -ne $image) { $normalized.Dispose() }
-        $image.Dispose()
+        if ($normalized -and $normalized -ne $image) { $normalized.Dispose() }
+        if ($image) { $image.Dispose() }
+        if ($stream) { $stream.Dispose() }
     }
+}
+
+if ($CoreDustDiagnostic) {
+    # v0.5.2 反馈包中的列表卡片和对应弹窗。测试直接读取 ZIP，不导出玩家截图。
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $CoreDustDiagnostic).FullName)
+    try {
+        foreach ($width in 2560,1920,3840) {
+            $candidate = Use-ResourceFixture '67a30f5d498bf8e16911e58ca9b76ae659d1ce630fdf755e1fab5086a1a2c26f.png' -Archive $zip -Test {
+                param($image)
+                $signature = [NikkeCollector.ResourceVision]::DescribeIcon($image,[Drawing.Rectangle]::new(0,0,104,104))
+                $kind = Find-NikkeInventoryKind $signature $profiles.Consumables
+                $hours = Read-NikkeBoxHours $image @(32,12,63,23) -Optional -KnownBox:([bool]$kind)
+                if ($kind -cne 'coreDustBox' -or $hours -ne 12) { throw "$width 芯尘盒列表误判为 $kind / $hours 小时。" }
+                @{ Kind = $kind; Hours = $hours }
+            }
+            Use-ResourceFixture '*-Read-InventoryDetail-*.png' -Archive $zip -Test {
+                param($image)
+                $detail = Get-NikkePage $image 'InventoryDetail'
+                $detail | Add-Member Frame ([pscustomobject]@{ Image = $image })
+                $item = Read-NikkeInventoryItem $detail $candidate
+                if ($item.kind -cne 'coreDustBox' -or $item.hours -ne 12 -or $item.quantity -ne 21 -or
+                    (New-NikkeResourceCode @{ consumables=@($item) }) -cne 'NKR1.AAEAATUVecSMQg') {
+                    throw "$width 芯尘盒详情或资源码不符。"
+                }
+            }
+            "已验证 ${width}px 诊断样张的芯尘盒 12 小时 × 21 和资源码。"
+        }
+    }
+    finally { $zip.Dispose() }
 }
 
 $boxKinds = @{
