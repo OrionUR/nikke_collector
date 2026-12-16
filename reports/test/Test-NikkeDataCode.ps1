@@ -7,6 +7,16 @@ $project = Split-Path (Split-Path $PSScriptRoot)
 
 $catalog = Read-NikkeCatalogData (Join-Path $project 'src\roster-cn.json')
 $dictionary = Read-NikkeDataDictionary $catalog
+$oldDictionary = Read-NikkeCatalogData (Join-Path $project 'src\data-code\dictionary-v1.json')
+$newDictionary = Read-NikkeCatalogData (Join-Path $project 'src\data-code\dictionary-v2.json')
+if ($dictionary.Version -lt 2 -or $newDictionary.dictionaryVersion -ne 2 -or
+    @($oldDictionary.characters.PSObject.Properties).Count -ne 162 -or @($newDictionary.characters.PSObject.Properties).Count -ne 164 -or
+    (ConvertTo-Json $oldDictionary.affixTypes -Depth 5 -Compress) -cne (ConvertTo-Json $newDictionary.affixTypes -Depth 5 -Compress)) {
+    throw '角色字典版本、角色数量或词条映射不符。'
+}
+foreach ($pair in $oldDictionary.characters.PSObject.Properties) {
+    if ($newDictionary.characters.($pair.Name) -cne $pair.Value) { throw "角色编号 $($pair.Name) 与旧字典不兼容。" }
+}
 $records = @(foreach ($person in $catalog.characters | Select-Object -First 18) {
     [pscustomobject]@{
         name = $person.official_name
@@ -24,8 +34,35 @@ $oldPath = Join-Path $directory 'data-code-state.xml'
 Export-Clixml -LiteralPath $oldPath -InputObject @{ Revision = [uint32]3; Pending = 'NK1.example' }
 $legacyHash = (Get-FileHash -LiteralPath $oldPath).Hash
 $names = [string[]]$records.name
+foreach ($case in @(
+    @{ Name='梅登：冰玫瑰'; Number=163; Id='33b1eefb-251e-4389-9f70-a861c7a1ca4b'; Code='NK2.AAIBowEjAP8PpLKvEQ' },
+    @{ Name='吉萝婷：寒冬杀手'; Number=164; Id='8e0131fa-3136-47fa-8c6e-3b052e70becc'; Code='NK2.AAIBpAEjAP8PHIKqDA' }
+)) {
+    $role = $records[0].PSObject.Copy()
+    $role.name = $case.Name
+    $sample = ConvertTo-NikkeCodeRecord $role $dictionary
+    if ($newDictionary.characters.([string]$case.Number) -cne $case.Id -or
+        $dictionary.Roles[(Get-NikkeNameKey $case.Name)] -ne $case.Number -or
+        [NikkeCollector.DataCode]::EncodeCharacters(2,[byte[][]]@(,([Convert]::FromBase64String($sample.Encoded)))) -cne $case.Code) {
+        throw "$($case.Name) 的 UUID、编号或短帧不符。"
+    }
+}
 if ((Get-NikkeCaptureChoices $names $dictionary (Read-NikkeCaptureHistory $statePath)).Count) {
     throw '首次启动不应从旧状态导入重采名单。'
+}
+
+$winter = foreach ($name in '吉萝婷','梅登','梅登：冰玫瑰','吉萝婷：寒冬杀手') {
+    $copy = $records[0].PSObject.Copy()
+    $copy.name = $name
+    $copy
+}
+$sampleDictionary = $dictionary.PSObject.Copy()
+$sampleDictionary.Version = 2
+$four = New-NikkeCharacterCode (Join-Path $directory 'winter.xml') $winter $sampleDictionary
+$resource = New-NikkeResourceCode @{ synchronizerLevel=582; consumables=@() }
+if ($four.RecordCount -ne 4 -or $four.Code -cne 'NK2.AQJjqWdUZvjP3wQmF4PJJWASANRJutE' -or
+    [NikkeCollector.DataCode]::EncodeCapture($four.Code,$resource) -cne 'NKB2.FwECY6lnVGb4z98EJheDySVgEgDUSbrRAAEBxgQAgMBQxQ') {
+    throw '原版与新角色的混合样例或组合码与 robot 对接说明不一致。'
 }
 
 $full = New-NikkeCharacterCode $statePath $records $dictionary
@@ -177,9 +214,12 @@ function Read-CodeBytes {
 $oneRecord = [NikkeCollector.DataCode]::EncodeRecord(1,0,[int[]]@(1,2,3),0,[int[]]@(7,7,7,7),[int[]]::new(12))
 $oneCode = [NikkeCollector.DataCode]::EncodeCharacters(1,[byte[][]]@(,$oneRecord))
 if ($oneCode -cne 'NK2.AAEBAQEjAP8PogX0yw') { throw "角色短帧偏离协议样例。$oneCode" }
+if ([NikkeCollector.DataCode]::EncodeCharacters(2,[byte[][]]@(,$oneRecord)) -cne 'NK2.AAIBAQEjAP8PQQJ7RQ') {
+    throw '旧角色使用第二版字典的样例不符。'
+}
 
 $wire = Read-CodeBytes $full.Code
-if ($wire[0] -ne 1 -or $wire[1] -ne 1) { throw '可压缩的 18 人角色帧未使用 v2 压缩头。' }
+if ($wire[0] -ne 1 -or $wire[1] -ne $dictionary.Version) { throw '可压缩的 18 人角色帧未使用对应字典的 v2 压缩头。' }
 $characterCode = $full.Code
 $resourceCode = $vectors[0].code
 $combinedCode = [NikkeCollector.DataCode]::EncodeCapture($characterCode,$resourceCode)

@@ -4,6 +4,30 @@
     return $key -replace '(?<=兵)0(?=W$)','O'
 }
 
+function Merge-NikkeCatalogPortraits {
+    param($Catalog)
+    # 正式资料分支可能晚于新角色入库。以 UUID 合并，已有记录和头像以资料分支为准。
+    $directory = Join-Path $PSScriptRoot 'catalog-portraits'
+    $local = $null
+    foreach ($portrait in Get-ChildItem -LiteralPath $directory -Filter '*.png' -File) {
+        $id = $portrait.BaseName
+        $person = $Catalog.characters.Where({ $_.id -ceq $id },'First')[0]
+        if (-not $person) {
+            if (-not $local) {
+                $local = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'roster-cn.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            }
+            $person = $local.characters.Where({ $_.id -ceq $id },'First')[0]
+            if (-not $person) { throw "补充头像 $id 缺少对应的角色资料。" }
+            $Catalog.characters += $person
+        }
+        if (-not $person.avatar_png_base64) {
+            $avatar = [Convert]::ToBase64String([IO.File]::ReadAllBytes($portrait.FullName))
+            $person | Add-Member -NotePropertyName avatar_png_base64 -NotePropertyValue $avatar -Force
+        }
+    }
+    return $Catalog
+}
+
 function Read-NikkeCatalogData {
     param([string]$Path)
     if ([IO.Path]::GetExtension($Path) -ieq '.zip') {
@@ -20,6 +44,9 @@ function Read-NikkeCatalogData {
     }
     else {
         $catalog = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ([IO.Path]::GetFileName($Path) -in 'roster-cn.json','roster-bundle.json') {
+            return Merge-NikkeCatalogPortraits $catalog
+        }
     }
     return $catalog
 }
@@ -97,8 +124,8 @@ function New-NikkeCatalogBundle {
         if ($person.id -cne $id.ToString('D')) { throw "人物 UUID 与文件名不一致（$id）。" }
         $person | Select-Object -Property $fields
     })
-    return [ordered]@{
+    return Merge-NikkeCatalogPortraits ([ordered]@{
         source = 'orionids/nikke_collector/catalog-data'; revision = $Revision
         includes_avatars = $true; includes_created_at = $true; characters = $records
-    }
+    })
 }

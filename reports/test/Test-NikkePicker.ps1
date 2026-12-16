@@ -50,6 +50,7 @@ $catalog = Read-NikkeCatalogData (Join-Path $project 'src\roster-cn.json')
 if ($AvatarDirectory) {
     foreach ($person in $catalog.characters) {
         $path = Join-Path $AvatarDirectory ($person.id + '.json')
+        if ($person.avatar_png_base64 -and -not [IO.File]::Exists($path)) { continue }
         $online = Read-NikkeCatalogData $path
         Assert-NikkePicker ($online.id -ceq $person.id) '头像 ID 与名单不一致。'
         $person | Add-Member -NotePropertyName avatar_png_base64 -NotePropertyValue $online.avatar_png_base64 -Force
@@ -57,9 +58,10 @@ if ($AvatarDirectory) {
 }
 if ($FrameDirectory) { [void][IO.Directory]::CreateDirectory($FrameDirectory) }
 $rows = @(ConvertTo-NikkeCatalogRows $catalog)
-$firstNames = @('白鹤', '米尔克：花漾兔女郎', '爱德：特工兔女郎', '鲁玛妮', '钟鸣')
+$firstNames = @('吉萝婷：寒冬杀手', '梅登：冰玫瑰', '白鹤', '米尔克：花漾兔女郎', '爱德：特工兔女郎')
 Assert-NikkePicker (($rows[0..4].Name -join '|') -ceq ($firstNames -join '|')) '内置名单未按录入时间排列。'
-Assert-NikkePicker ($rows[138].Name -ceq '胡桃' -and $rows[153].Name -ceq '产品12') '稀有度分组或组内顺序错误。'
+Assert-NikkePicker ($rows[140].Name -ceq '胡桃' -and $rows[155].Name -ceq '产品12') '稀有度分组或组内顺序错误。'
+Assert-NikkePicker ($rows[1].SearchText.Contains('冰梅') -and $rows[0].AvatarPngBase64 -and $rows[1].AvatarPngBase64) '新增角色的头像或别名未加载。'
 $orderingCases = [pscustomobject]@{ characters = @(
     [pscustomobject]@{ official_name = '缺时间甲'; rarity = 'SSR' }
     [pscustomobject]@{ official_name = '普通角色'; rarity = 'R'; created_at = '2026-12-01T00:00:00Z' }

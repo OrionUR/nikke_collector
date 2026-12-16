@@ -6,7 +6,9 @@
 
 下载 Windows x64 ZIP，解压后双击 `NikkeCollector.exe`，按 Windows 提示授予管理员权限。[Gitee 发布页](https://gitee.com/orionids/nikke_collector/releases/latest) · [GitHub 发布页](https://github.com/OrionUR/nikke_collector/releases/latest)
 
-v0.3.1 及更早版本请手动安装一次 v0.3.2 或更新版本，之后可在采集器内检查更新。v0.3.8 起优先使用 Gitee 检查和下载更新，失败时尝试 GitHub。
+v0.5.5 起，启动或点击「检查更新」时发现可用的新版，采集器会自动下载、安装并重启。升级期间请等待进度弹窗关闭。更新失败时可重试或退出。仅在检查失败、尚未确认有新版时，可以继续使用当前版本。
+
+v0.3.2 至 v0.5.4 请在采集器内点击更新按钮完成本次升级。v0.3.1 及更早版本请手动安装。v0.3.8 起优先使用 Gitee 检查和下载更新，失败时尝试 GitHub。
 
 ## Windows 打包与发布
 

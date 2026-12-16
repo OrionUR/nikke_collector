@@ -98,12 +98,68 @@ function New-NikkeDownloadStatus {
     $filled = [int][Math]::Floor($ratio * 20)
     [pscustomobject]@{
         IsDownload = $true
+        Received = $Received
+        Total = $Total
         Filled = '=' * $filled
         Remaining = '=' * (20 - $filled)
         Amount = if ($Total -gt 0) {
             ' {0}%（{1:F1} / {2:F1} MB）' -f [Math]::Floor($ratio * 100), ($Received / 1MB), ($Total / 1MB)
         } else { ' 已下载 {0:F1} MB' -f ($Received / 1MB) }
     }
+}
+
+function New-NikkeUpdatePanel {
+    param([string]$SourceDirectory, [version]$From, [version]$To)
+    $path = Join-Path $SourceDirectory 'NikkeUpdateProgress.xaml'
+    $context = [Windows.Markup.ParserContext]::new()
+    $context.BaseUri = [Uri]::new([IO.Path]::GetFullPath($path))
+    $stream = [IO.File]::OpenRead($path)
+    try { $view = [Windows.Markup.XamlReader]::Load($stream, $context) }
+    finally { $stream.Dispose() }
+    $panel = @{ View = $view }
+    foreach ($name in 'UpdateTitle','Versions','Phase','Amount','Percent','Transfer','Waiting','Failure','Reason','Retry','Quit') {
+        $panel[$name] = $view.FindName($name)
+    }
+    $panel.Versions.Text = "v$From   →   v$To"
+    return $panel
+}
+
+function Set-NikkeUpdateProgress {
+    param($Panel, [string]$Phase, $Download, [int]$Completed = 0, [int]$Total = 0)
+    $Panel.UpdateTitle.Text = '正在更新采集器'
+    $Panel.Failure.Visibility = 'Collapsed'
+    $Panel.Waiting.Visibility = 'Visible'
+    $Panel.Transfer.Visibility = 'Visible'
+    $Panel.Phase.Text = $Phase
+    $Panel.Amount.Text = ''
+    $Panel.Percent.Text = ''
+    if ($Download) {
+        $Panel.Amount.Text = if ($Download.Total -gt 0) {
+            '{0:F1} MB / {1:F1} MB' -f ($Download.Received / 1MB), ($Download.Total / 1MB)
+        } else { '{0:F1} MB' -f ($Download.Received / 1MB) }
+        if ($Download.Total -gt 0) {
+            $Total = 100
+            $Completed = [Math]::Floor(100.0 * $Download.Received / $Download.Total)
+        }
+    }
+    $Panel.Transfer.IsIndeterminate = $Total -le 0
+    if ($Total -gt 0) {
+        $percent = [Math]::Min(100.0, [Math]::Floor(100.0 * $Completed / $Total))
+        $Panel.Transfer.Value = $percent
+        $Panel.Percent.Text = "$percent%"
+    }
+}
+
+function Set-NikkeUpdateFailure {
+    param($Panel, [string]$Reason, [switch]$DisableRetry)
+    $Panel.UpdateTitle.Text = '更新失败'
+    $Panel.Phase.Text = '需要完成更新才能继续使用'
+    $Panel.Amount.Text = $Panel.Percent.Text = ''
+    $Panel.Transfer.IsIndeterminate = $false
+    $Panel.Transfer.Visibility = $Panel.Waiting.Visibility = 'Collapsed'
+    $Panel.Failure.Visibility = 'Visible'
+    $Panel.Reason.Text = $Reason
+    $Panel.Retry.Visibility = if ($DisableRetry) { 'Collapsed' } else { 'Visible' }
 }
 
 function Receive-NikkeReleaseArchive {

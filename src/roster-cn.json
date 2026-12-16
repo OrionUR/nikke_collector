@@ -858,6 +858,26 @@
       "is_overspec": 0
     },
     {
+      "id": "33b1eefb-251e-4389-9f70-a861c7a1ca4b",
+      "official_name": "梅登：冰玫瑰",
+      "aliases": [
+        "冰梅",
+        "冰妹"
+      ],
+      "rarity": "SSR",
+      "element": "电击",
+      "secondary_element": null,
+      "profession": "防御型",
+      "manufacturer": "极乐净土",
+      "weapon": "发射器",
+      "stage": "三阶",
+      "created_at": "2026-12-14T09:33:19.965583Z",
+      "updated_at": "2026-12-14T09:33:19.965583Z",
+      "has_favorite_item": 0,
+      "is_limited": 1,
+      "is_overspec": 0
+    },
+    {
       "id": "34621aa5-c744-4ef0-973b-798649f69c67",
       "official_name": "渡鸦",
       "aliases": [],
@@ -1826,6 +1846,23 @@
       "updated_at": "2026-10-08T06:01:44.714817Z",
       "has_favorite_item": 1,
       "is_limited": 0,
+      "is_overspec": 0
+    },
+    {
+      "id": "8e0131fa-3136-47fa-8c6e-3b052e70becc",
+      "official_name": "吉萝婷：寒冬杀手",
+      "aliases": [],
+      "rarity": "SSR",
+      "element": "水冷",
+      "secondary_element": null,
+      "profession": "火力型",
+      "manufacturer": "极乐净土",
+      "weapon": "步枪",
+      "stage": "三阶",
+      "created_at": "2026-12-14T09:34:01.928332Z",
+      "updated_at": "2026-12-14T09:34:01.928332Z",
+      "has_favorite_item": 0,
+      "is_limited": 1,
       "is_overspec": 0
     },
     {

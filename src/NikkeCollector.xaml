@@ -53,6 +53,7 @@
             </Style>
         </ResourceDictionary>
     </Window.Resources>
+    <Grid>
     <Border x:Name="MainViewport">
         <Viewbox Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center">
             <Grid x:Name="MainLayout" Width="1215" Height="567">
@@ -154,4 +155,7 @@
             </Grid>
         </Viewbox>
     </Border>
+    <Border x:Name="UpdateOverlay" Visibility="Collapsed" Background="#80312721"
+            KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle"/>
+    </Grid>
 </Window>

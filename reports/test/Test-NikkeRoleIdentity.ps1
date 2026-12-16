@@ -1,5 +1,6 @@
-﻿$ErrorActionPreference = 'Stop'
-$project = Split-Path (Split-Path $PSScriptRoot)
+﻿param([string]$PackageRoot)
+$ErrorActionPreference = 'Stop'
+$project = if ($PackageRoot) { $PackageRoot } else { Split-Path (Split-Path $PSScriptRoot) }
 . (Join-Path $project 'src\Initialize.ps1')
 . (Join-Path $project 'src\Navigation.ps1')
 . (Join-Path $project 'src\Recognition.ps1')
@@ -14,7 +15,13 @@ $pairs = @(foreach ($short in $script:NikkeSharedShortNames | Sort-Object) {
         }
     }
 })
-if ($pairs.Count -lt 31) { throw "同名前缀测试只覆盖 $($pairs.Count) 对。" }
+if ($pairs.Count -lt 33) { throw "同名前缀测试只覆盖 $($pairs.Count) 对。" }
+foreach ($newName in '梅登：冰玫瑰','吉萝婷：寒冬杀手') {
+    $key = Get-NikkeNameKey $newName
+    if ($key -cnotin $pairs.Variant -or $script:NikkeIdentityRoster[$key].official_name -cne $newName) {
+        throw "缺少 $newName 的同名识别资料。"
+    }
+}
 $normalize = [NikkeCollector.Desktop].GetMethod('NormalizeFrame',[Reflection.BindingFlags]'NonPublic,Static')
 $client = [Drawing.Rectangle]::new(0,0,2560,1440)
 $unresolved = @('艾玛','银华')

@@ -13,6 +13,8 @@ try {
     . $updatesScript
     Initialize-NikkeCatalogArtwork
     $dialog = Read-NikkeWindow (Join-Path $PSScriptRoot 'src\NikkeCollector.xaml')
+    $updatePanel = New-NikkeUpdatePanel (Join-Path $PSScriptRoot 'src')
+    $dialog.FindName('UpdateOverlay').Child = $updatePanel.View
     $logView = Read-NikkeWindow (Join-Path $PSScriptRoot 'src\NikkeCaptureLog.xaml')
     $dialog.FindName('CaptureLogHost').Content = $logView
     $notice = Read-NikkeWindow (Join-Path $PSScriptRoot 'src\NikkeCaptureNotice.xaml')
@@ -32,7 +34,7 @@ catch {
 $ui = @{}
 foreach ($control in @('StartButton','PauseButton','StopButton','CollectCharacters','CollectResources','UpdateButton','CountText','StatusText','Progress',
     'VersionText','CatalogSource','SelectedCount','EmptySelection','RosterScroll','ConfirmedPortraits','PortraitHint',
-    'CodeLine','CodeBox','CopyCodeButton','ModalShade','MainViewport','MainLayout')) {
+    'CodeLine','CodeBox','CopyCodeButton','ModalShade','MainViewport','MainLayout','UpdateOverlay')) {
     $ui[$control] = $dialog.FindName($control)
 }
 $log = @{}
@@ -82,8 +84,10 @@ $dialog.Add_SourceInitialized({
     })
 })
 $script:updatePending = $null
-$script:updateOperation = $null
+$script:updateOperation = 'Startup'
 $script:availableRelease = $null
+$script:installerHandoff = $null
+$script:allowUpdateExit = $false
 $script:activePicker = $null
 $script:pickerSize = [Windows.Size]::new(0,0)
 $script:confirmedRows = @()
@@ -228,7 +232,7 @@ function Update-NikkeRoster {
 
 function Update-NikkeControls {
     $running = $null -ne $script:capturePending
-    $available = -not $running -and $script:updateOperation -ne 'Install'
+    $available = -not $running -and -not $script:updateOperation -and -not $script:availableRelease
     $characters = $ui.CollectCharacters.IsChecked -and $script:confirmedRows.Count -gt 0
     $ui.StartButton.IsEnabled = $available -and ($characters -or $ui.CollectResources.IsChecked)
     $ui.StopButton.IsEnabled = $running -and -not $script:capturePending.IsCompleted -and -not $script:captureCancellation.IsCancellationRequested
@@ -402,7 +406,7 @@ function Show-NikkeResources {
 }
 
 function Open-NikkeRosterPicker {
-    if ($script:activePicker -or $script:capturePending -or $script:updateOperation -eq 'Install') { return }
+    if ($script:activePicker -or $script:capturePending -or $script:updateOperation -or $script:availableRelease) { return }
     $view = New-NikkePickerView $dialog $script:pickerSize
     $script:activePicker = $view
     try {
@@ -510,7 +514,7 @@ Update-NikkeRoster
 Update-NikkeControls
 
 function Start-NikkeCapture {
-    if ($script:capturePending -or $script:updateOperation -eq 'Install') { return }
+    if ($script:capturePending -or $script:updateOperation -or $script:availableRelease) { return }
     $names = [string[]]@(if ($ui.CollectCharacters.IsChecked) { $script:confirmedRows.Name })
     $resources = [bool]$ui.CollectResources.IsChecked
     $skipped = @()
@@ -809,9 +813,32 @@ $ui.StartButton.Add_Click({ Start-NikkeCapture })
 $ui.PauseButton.Add_Click({ Switch-NikkeCapturePause })
 $ui.StopButton.Add_Click({ Stop-NikkeCapture })
 
+function Stop-NikkeReleaseWorker {
+    $updateTimer.Stop()
+    if ($script:updateWorker) { $script:updateWorker.Dispose() }
+    if ($script:updateCancellation) { $script:updateCancellation.Dispose() }
+    $script:updateWorker = $script:updateCancellation = $script:updatePending = $null
+}
+
+function Show-NikkeUpdateError {
+    param([string]$Message)
+    $ui.UpdateButton.ToolTip = $Message
+    if ($script:availableRelease) {
+        $script:updateOperation = 'Failed'
+        Add-NikkeActivity "更新失败。$Message" -Update
+        Set-NikkeUpdateFailure $updatePanel $Message
+    } else {
+        $script:updateOperation = $null
+        $ui.UpdateButton.Content = '检查更新'
+        Add-NikkeActivity "检查更新失败。$Message" -Update
+    }
+    Update-NikkeControls
+}
+
 function Start-NikkeReleaseTask {
     param([ValidateSet('Check','Install')][string]$Operation,[switch]$Manual)
-    if ($script:updatePending -or $script:capturePending) { return }
+    if ($script:updatePending -or $script:capturePending -or $script:installerHandoff -or $script:closeRequested) { return }
+    if (($Operation -eq 'Install') -ne [bool]$script:availableRelease) { return }
     $script:updateOperation = $Operation
     $script:updateManual = [bool]$Manual
     $script:updateMessageIndex = 0
@@ -822,9 +849,27 @@ function Start-NikkeReleaseTask {
         $ui.UpdateButton.Content = '正在检查'
         Add-NikkeActivity "正在检查更新（当前 v$version）" -Update
     } else {
+        $ui.MainViewport.IsEnabled = $false
+        $ui.UpdateOverlay.Visibility = 'Visible'
+        $dialog.ResizeMode = 'NoResize'
+        [Windows.Input.Keyboard]::ClearFocus()
+        $updatePanel.Versions.Text = "v$version   →   v$($script:availableRelease.Version)"
+        Set-NikkeUpdateProgress $updatePanel '准备下载更新包'
+        $ui.StatusText.Text = '等待更新完成'
         $ui.UpdateButton.Content = '正在更新'
         Add-NikkeActivity "正在准备更新到 v$($script:availableRelease.Version)" -Update
     }
+    Update-NikkeControls
+    try {
+        Start-NikkeReleaseWorker $Operation
+    } catch {
+        Stop-NikkeReleaseWorker
+        Show-NikkeUpdateError $_.Exception.GetBaseException().Message
+    }
+}
+
+function Start-NikkeReleaseWorker {
+    param([string]$Operation)
     $script:updateCancellation = [Threading.CancellationTokenSource]::new()
     $script:updateWorker = [PowerShell]::Create()
     [void]$script:updateWorker.AddScript({
@@ -846,7 +891,6 @@ function Start-NikkeReleaseTask {
         $script:availableRelease
     ).AddArgument($ProgramDirectory).AddArgument($script:updateCancellation.Token)
     $script:updatePending = $script:updateWorker.BeginInvoke()
-    Update-NikkeControls
     $updateTimer.Start()
 }
 
@@ -857,73 +901,107 @@ function Invoke-NikkeReleaseInstaller {
     } else { Join-Path $Staged.Payload 'src\InstallCollectorUpdate.ps1' }
     if (-not [IO.File]::Exists($installer)) { throw '更新包缺少安装入口。' }
     $arguments = @($installer,$Staged.Payload,$Staged.Target) | ForEach-Object { "'" + $_.Replace("'","''") + "'" }
-    $command = "& $($arguments[0]) -Payload $($arguments[1]) -Target $($arguments[2]) -ParentProcess $PID -PreviousVersion '$version'"
+    $eventName = 'Local\NikkeCollector.Update.' + [Guid]::NewGuid().ToString('N')
+    $command = "& $($arguments[0]) -Payload $($arguments[1]) -Target $($arguments[2]) -ParentProcess $PID -PreviousVersion '$version' -ReadyEvent '$eventName'"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $powershell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    Start-Process -FilePath $powershell -ArgumentList @(
-        '-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-EncodedCommand',$encoded
-    ) -WindowStyle Hidden
+    $ready = [Threading.EventWaitHandle]::new($false,'ManualReset',$eventName)
+    try {
+        $process = Start-Process -FilePath $powershell -ArgumentList @(
+            '-NoLogo','-NoProfile','-NonInteractive','-STA','-ExecutionPolicy','RemoteSigned','-EncodedCommand',$encoded
+        ) -WindowStyle Hidden -PassThru
+        return @{ Process = $process; Ready = $ready; Clock = [Diagnostics.Stopwatch]::StartNew() }
+    } catch { $ready.Dispose(); throw }
+}
+
+function Complete-NikkeInstallerHandoff {
+    $handoff = $script:installerHandoff
+    $ready = $handoff.Ready.WaitOne(0)
+    $exited = $handoff.Process.HasExited
+    if (-not $ready -and -not $exited -and $handoff.Clock.Elapsed.TotalSeconds -lt 30) { return }
+    $updateTimer.Stop()
+    $handoff.Ready.Dispose()
+    $handoff.Process.Dispose()
+    $script:installerHandoff = $null
+    if ($exited -or -not $ready) {
+        Show-NikkeUpdateError '安装器未能启动，请重试。'
+        return
+    }
+    # 安装器已显示进度窗口，才允许旧程序退出、释放文件。
+    $script:allowUpdateExit = $true
+    $dialog.Close()
 }
 
 $updateTimer = [Windows.Threading.DispatcherTimer]::new()
 $updateTimer.Interval = [TimeSpan]::FromMilliseconds(180)
 $updateTimer.Add_Tick({
+    if ($script:installerHandoff) { Complete-NikkeInstallerHandoff; return }
+    if (-not $script:updatePending) { return }
     # Record completion before draining so the last progress callbacks are also consumed.
     $completed = $script:updatePending.IsCompleted
     $entries = $script:updateWorker.Streams.Information
     while ($script:updateMessageIndex -lt $entries.Count) {
         $message = $entries[$script:updateMessageIndex].MessageData
         $script:updateMessageIndex++
-        if ($message.IsDownload) { Show-NikkeDownloadStatus $message }
-        else { Add-NikkeActivity $message -Update }
+        if ($message.IsDownload) {
+            Show-NikkeDownloadStatus $message
+            Set-NikkeUpdateProgress $updatePanel '下载更新包' -Download $message
+        } else {
+            Add-NikkeActivity $message -Update
+            if ($script:availableRelease) { Set-NikkeUpdateProgress $updatePanel $message }
+        }
     }
     if (-not $completed) { return }
-    $install = $null
-    $upToDate = $false
+    $failure = $null
     try {
         $outcome = @($script:updateWorker.EndInvoke($script:updatePending))
         if ($script:updateWorker.Streams.Error.Count) { throw $script:updateWorker.Streams.Error[0] }
-        if ($script:updateOperation -eq 'Check') {
-            $script:availableRelease = $outcome | Select-Object -First 1
-            $upToDate = $script:updateManual -and -not $script:availableRelease
-            if ($script:availableRelease) {
-                Add-NikkeActivity "检测到新版本 v$($script:availableRelease.Version)（当前 v$version）" -Update
-            } else { Add-NikkeActivity "v$version 已是最新版本" -Update }
-        } else { $install = $outcome | Select-Object -First 1 }
     }
-    catch {
-        $message = $_.Exception.GetBaseException().Message
-        $ui.UpdateButton.ToolTip = $message
-        $operation = if ($script:updateOperation -eq 'Check') { '检查更新' } else { '更新' }
-        if (-not $script:closeRequested) { Add-NikkeActivity "$($operation)失败。$message" -Update }
-    }
-    finally {
-        $updateTimer.Stop()
-        $script:updateWorker.Dispose()
-        $script:updateCancellation.Dispose()
-        $script:updatePending = $null
+    catch { $failure = $_.Exception.GetBaseException().Message }
+    finally { Stop-NikkeReleaseWorker }
+    if ($script:closeRequested) {
         $script:updateOperation = $null
-        $ui.UpdateButton.Content = if ($script:availableRelease) { "更新到 v$($script:availableRelease.Version)" }
-            elseif ($upToDate) { '已是最新版本' }
-            else { '检查更新' }
-        Update-NikkeControls
+        if (-not $script:capturePending) { $dialog.Close() }
+        return
     }
-    if ($script:closeRequested -and -not $script:capturePending) { $dialog.Close() }
-    elseif ($install) {
-        try {
-            Add-NikkeActivity '程序即将重启并安装更新' -Update
-            Invoke-NikkeReleaseInstaller $install
-            $dialog.Close()
+    if ($failure) { Show-NikkeUpdateError $failure; return }
+    if ($script:updateOperation -eq 'Check') {
+        $script:availableRelease = $outcome | Select-Object -First 1
+        if ($script:availableRelease) {
+            Add-NikkeActivity "检测到新版本 v$($script:availableRelease.Version)（当前 v$version）" -Update
+            Start-NikkeReleaseTask Install
+            return
         }
-        catch { Add-NikkeActivity "启动更新失败。$($_.Exception.GetBaseException().Message)" -Update }
+        $script:updateOperation = $null
+        $ui.UpdateButton.Content = if ($script:updateManual) { '已是最新版本' } else { '检查更新' }
+        Add-NikkeActivity "v$version 已是最新版本" -Update
+        Update-NikkeControls
+        return
     }
+    try {
+        if ($outcome.Count -ne 1 -or -not $outcome[0].Payload) { throw '更新包未能准备完成。' }
+        Set-NikkeUpdateProgress $updatePanel '正在启动安装器'
+        $script:installerHandoff = Invoke-NikkeReleaseInstaller $outcome[0]
+        $script:updateOperation = 'Handoff'
+        $updateTimer.Start()
+    }
+    catch { Show-NikkeUpdateError $_.Exception.GetBaseException().Message }
 })
-$ui.UpdateButton.Add_Click({
-    if ($script:availableRelease) { Start-NikkeReleaseTask Install -Manual }
-    else { Start-NikkeReleaseTask Check -Manual }
+$ui.UpdateButton.Add_Click({ Start-NikkeReleaseTask Check -Manual })
+$updatePanel.Retry.Add_Click({
+    if ($script:updateOperation -eq 'Failed') { Start-NikkeReleaseTask Install }
+})
+$updatePanel.Quit.Add_Click({
+    if ($script:updateOperation -ne 'Failed') { return }
+    $script:allowUpdateExit = $true
+    $dialog.Close()
 })
 $dialog.Add_Closing({
     param($sender,$eventArgs)
+    if ($script:availableRelease -and -not $script:allowUpdateExit) {
+        $eventArgs.Cancel = $true
+        return
+    }
     if ($script:capturePending) {
         $eventArgs.Cancel = $true
         $script:closeRequested = $true
@@ -940,6 +1018,15 @@ $dialog.Add_Closed({ $notice.Close(); Clear-NikkeDiagnostics })
 $dialog.Add_ContentRendered({
     if (-not $script:checkedOnStartup) {
         $script:checkedOnStartup = $true
+        $startedEvent = $env:NIKKE_COLLECTOR_STARTED_EVENT
+        $env:NIKKE_COLLECTOR_STARTED_EVENT = $null
+        if ($startedEvent -cmatch '^Local\\NikkeCollector\.Started\.[0-9a-f]{32}$') {
+            try {
+                $started = [Threading.EventWaitHandle]::OpenExisting($startedEvent)
+                try { [void]$started.Set() } finally { $started.Dispose() }
+            }
+            catch { Add-NikkeActivity '安装器已结束，当前窗口已就绪。' -Update }
+        }
         Show-NikkeFirstUse
         Show-NikkeInstalledUpdate
         Start-NikkeReleaseTask Check
