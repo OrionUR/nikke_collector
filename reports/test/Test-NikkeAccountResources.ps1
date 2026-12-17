@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
 param(
     [string]$FrameDirectory, [string]$CoreDustDiagnostic,
-    [string]$BattleDataDiagnostic, [string]$OutpostDiagnostic
+    [string]$BattleDataDiagnostic, [string]$OutpostDiagnostic,
+    [string]$Outpost10726Diagnostic
 )
 
 $ErrorActionPreference = 'Stop'
@@ -114,9 +115,18 @@ foreach ($case in @(
     finally { $zip.Dispose() }
 }
 
-if ($OutpostDiagnostic) {
+# 本机仅保留产出区和两次蓝色数字裁图，也可直接传入反馈包。
+$outpostFixture = Join-Path $PSScriptRoot 'frames\v056-outpost\outpost-10726.zip'
+if (-not $Outpost10726Diagnostic -and (Test-Path -LiteralPath $outpostFixture -PathType Leaf)) {
+    $Outpost10726Diagnostic = $outpostFixture
+}
+foreach ($case in @(
+    @{ Path=$OutpostDiagnostic; Credit=1041; BattleData=10514; CoreDust=104 },
+    @{ Path=$Outpost10726Diagnostic; Credit=1060; BattleData=10726; CoreDust=105 }
+)) {
+    if (-not $case.Path) { continue }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $OutpostDiagnostic).FullName)
+    $zip = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $case.Path).FullName)
     $frame = [Drawing.Bitmap]::new(2560,1440,[Drawing.Imaging.PixelFormat]::Format32bppRgb)
     try {
         $entry = $zip.Entries | Where-Object { $_.FullName.Replace('\','/') -ceq 'resources/observations.jsonl' }
@@ -141,11 +151,11 @@ if ($OutpostDiagnostic) {
             }
             if ($row.field -ceq 'Read-Outpost') { continue }
             $rates = Read-NikkeOutpostRates $frame
-            if ($rates.credit -ne 1041 -or $rates.battleData -ne 10514 -or $rates.coreDust -ne 104) {
-                throw '1920×1080 前哨基地产出回放不符。'
+            if ($rates.credit -ne $case.Credit -or $rates.battleData -ne $case.BattleData -or $rates.coreDust -ne $case.CoreDust) {
+                throw "1920×1080 前哨基地 $($case.BattleData)/M 回放不符，实际读数为 $(ConvertTo-Json $rates -Compress)。"
             }
         }
-        '已验证 1920×1080 前哨基地首读和补读的战斗数据辑产出 10514/M。'
+        "已验证 1920×1080 前哨基地首读和补读的战斗数据辑产出 $($case.BattleData)/M。"
     }
     finally { $frame.Dispose(); $zip.Dispose() }
 }
