@@ -79,6 +79,7 @@ function Write-NikkeDiagnosticObservation {
             time = [DateTimeOffset]::Now.ToString('o'); scope = $State.Subject; field = $Field; status = $Status
             read = $Read; value = $Value; images = $pictures
         }
+        if ($Frame.FrameId) { $record.frameId = $Frame.FrameId }
         if ($Image) { $record.screen = @($Image.Width,$Image.Height) }
         if ($client) { $record.client = @($client.Width,$client.Height) }
         if ($view -and $client) { $record.viewport = @(($view.X - $client.X),($view.Y - $client.Y),$view.Width,$view.Height) }

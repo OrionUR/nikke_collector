@@ -1,0 +1,50 @@
+{
+  "sourceVersion": "202507",
+  "sourceTableSha256": "eb51db102e67f3a027a288fb186488524645db0927677595c7204749b89c8ca6",
+  "units": {
+    "credit": "M",
+    "battleData": "M",
+    "coreDust": "H"
+  },
+  "levels": {
+    "536": {
+      "cnVerifiedFull": true,
+      "base": {
+        "credit": 637,
+        "battleData": 7076,
+        "coreDust": 70
+      },
+      "full": {
+        "credit": 1019,
+        "battleData": 10261,
+        "coreDust": 102
+      }
+    },
+    "554": {
+      "cnVerifiedFull": true,
+      "base": {
+        "credit": 650,
+        "battleData": 7242,
+        "coreDust": 71
+      },
+      "full": {
+        "credit": 1040,
+        "battleData": 10501,
+        "coreDust": 104
+      }
+    },
+    "571": {
+      "cnVerifiedFull": true,
+      "base": {
+        "credit": 662,
+        "battleData": 7397,
+        "coreDust": 73
+      },
+      "full": {
+        "credit": 1060,
+        "battleData": 10726,
+        "coreDust": 105
+      }
+    }
+  }
+}

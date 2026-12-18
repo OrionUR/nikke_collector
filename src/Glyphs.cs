@@ -29,6 +29,11 @@ namespace NikkeCollector
 
         public static Glyph[] Segment(Bitmap source, Rectangle area, GlyphInk ink)
         {
+            return Segment(source, area, ink, 185);
+        }
+
+        public static Glyph[] Segment(Bitmap source, Rectangle area, GlyphInk ink, int whiteThreshold)
+        {
             bool darkStrip = ink == GlyphInk.GearValue &&
                 source.GetPixel(1485, area.Y + area.Height / 2).GetBrightness() < 0.35f;
             byte[] pixels = Raster.ReadPixels(source, area);
@@ -41,7 +46,7 @@ namespace NikkeCollector
                     int blue = pixels[offset], green = pixels[offset + 1], red = pixels[offset + 2];
                     bool foreground;
                     if (ink == GlyphInk.White)
-                        foreground = red >= 185 && green >= 185 && blue >= 185;
+                        foreground = red >= whiteThreshold && green >= whiteThreshold && blue >= whiteThreshold;
                     else if (darkStrip)
                         foreground = blue >= 125 && blue - red >= 55 && green >= 80;
                     else

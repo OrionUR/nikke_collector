@@ -15,6 +15,7 @@ $script:NikkeBoxNames = [ordered]@{
 $script:NikkeTimedBoxes = @('creditBox','battleDataBox','coreDustBox','growthSet')
 $script:NikkeRateDigits = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'resource-digits.json') -Raw -Encoding UTF8 |
     ConvertFrom-Json
+. (Join-Path $PSScriptRoot 'OutpostReview.ps1')
 $script:NikkeInventoryDiagnosticRegions = @(
     [Drawing.Rectangle]::new(0,28,140,48),
     [Drawing.Rectangle]::new(900,117,556,177)
@@ -212,41 +213,56 @@ function Read-NikkeSynchronizerLevel {
 
 function Read-NikkeOutpostRates {
     param([Drawing.Bitmap]$Image, $Frame)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $rates = [ordered]@{}
-    foreach ($entry in @(
-        @{ Key = 'credit'; Ink = 'Gold'; Area = @(1377,646,46,29); AdditionalStrengths = @(134,136,110) },
-        @{ Key = 'battleData'; Ink = 'Blue'; Area = @(1514,646,50,29); AdditionalStrengths = @(90,117,118,110,116,113,115) },
-        @{ Key = 'coreDust'; Ink = 'Red'; Area = @(1514,709,53,29); AdditionalStrengths = @(100,113,115) }
-    )) {
-        $area = [Drawing.Rectangle]::new($entry.Area[0], $entry.Area[1], $entry.Area[2], $entry.Area[3])
-        $reads = [Collections.Generic.List[string]]::new()
-        # Try stronger masks only when the established samples have not agreed.
-        foreach ($strength in @(80,86,92) + $entry.AdditionalStrengths) {
-            $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image, $area, $entry.Ink, $strength) |
-                Where-Object { $_.Bounds.Height -ge 11 })
-            if (-not $digits.Count) { continue }
-            try {
-                $value = -join ($digits | ForEach-Object { Read-NikkeGlyph $_ $script:NikkeRateDigits })
-            }
-            catch { continue }
-            if ($reads.Contains($value)) {
+    $review = [ordered]@{ reason='unconfirmed-number'; attempts=[ordered]@{} }
+    $status = 'error'
+    try {
+        foreach ($entry in $script:NikkeRateFields) {
+            $area = $entry.Area
+            $reads = [Collections.Generic.List[string]]::new()
+            $attempts = [Collections.Generic.List[object]]::new()
+            $review.attempts[$entry.Key] = $attempts
+            # Try stronger masks only when the established samples have not agreed.
+            foreach ($strength in @(80,86,92) + $entry.AdditionalStrengths) {
+                $attempt = [ordered]@{ threshold=$strength; value=$null }
+                $attempts.Add($attempt)
+                $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image, $area, $entry.Ink, $strength) |
+                    Where-Object { $_.Bounds.Height -ge 11 })
+                if (-not $digits.Count) { continue }
+                try {
+                    $value = -join ($digits | ForEach-Object { Read-NikkeGlyph $_ $script:NikkeRateDigits })
+                }
+                catch { continue }
+                $attempt.value = $value
+                if ($reads.Contains($value)) {
+                    $reads.Add($value)
+                    $rates[$entry.Key] = [long]$value
+                    break
+                }
                 $reads.Add($value)
-                $rates[$entry.Key] = [long]$value
-                break
             }
-            $reads.Add($value)
+            $confirmed = $rates.Contains($entry.Key)
+            if ($script:NikkeCaptureDiagnostics) {
+                $field = "前哨基地/$($script:NikkeMaterialNames[$entry.Key])"
+                $fieldStatus = if ($confirmed) { 'read' } else { 'error' }
+                Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics $field $fieldStatus $reads.ToArray() $rates[$entry.Key] $Frame $area -Image $Image
+            }
+            if (-not $confirmed) {
+                throw "无法确认前哨基地的 $($script:NikkeMaterialNames[$entry.Key]) 产出（$($reads -join ' / ')）。"
+            }
         }
-        $confirmed = $rates.Contains($entry.Key)
+        Confirm-NikkeOutpostRates $Image $rates $review
+        $status = 'read'
+        return $rates
+    }
+    finally {
         if ($script:NikkeCaptureDiagnostics) {
-            $field = "前哨基地/$($script:NikkeMaterialNames[$entry.Key])"
-            $status = if ($confirmed) { 'read' } else { 'error' }
-            Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics $field $status $reads.ToArray() $rates[$entry.Key] $Frame $area -Image $Image
-        }
-        if (-not $confirmed) {
-            throw "无法确认前哨基地的 $($script:NikkeMaterialNames[$entry.Key]) 产出（$($reads -join ' / ')）。"
+            $review.elapsedMs = [Math]::Round($timer.Elapsed.TotalMilliseconds,2)
+            $regions = @($script:NikkeOutpostTitle) + @($script:NikkeRateFields.Label)
+            Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics '防御等级与产出复核' $status $review $rates $Frame $regions -Image $Image
         }
     }
-    return $rates
 }
 
 function Open-NikkeInventoryCard {

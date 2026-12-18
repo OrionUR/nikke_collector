@@ -14,6 +14,8 @@ namespace NikkeCollector
 {
     public sealed class WindowFrame : IDisposable
     {
+        private static long frameSequence;
+        public readonly long FrameId = System.Threading.Interlocked.Increment(ref frameSequence);
         public readonly IntPtr Window;
         public readonly Rectangle Client;
         public readonly Rectangle Viewport;

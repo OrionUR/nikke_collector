@@ -653,64 +653,7 @@ function Read-NikkeGearLevel {
     throw $failure
 }
 
-function Read-NikkeSkillLevel {
-    param([Drawing.Bitmap]$Image, [Drawing.Rectangle]$Rectangle, [int]$Index)
-    $minHeight = [Math]::Ceiling($rectangle.Height * 0.7)
-    $glyphs = @([NikkeCollector.Glyphs]::Segment($Image, $rectangle, 'White') |
-        Where-Object { $_.Bounds.Height -ge $minHeight })
-    if ($null -ne $script:NikkeDiagnosticReads) {
-        $boxes = @(foreach ($box in $glyphs.Bounds) { ,@($box.X,$box.Y,$box.Width,$box.Height) })
-        $script:NikkeDiagnosticReads.Add([ordered]@{ method = 'segments'; count = $glyphs.Count; boxes = $boxes })
-    }
-    $number = $null
-    try {
-        if ($glyphs.Count -eq 1) {
-            try { $number = Read-NikkeGlyph $glyphs[0] $script:GlyphProfiles.skills }
-            catch {
-                $sample = $script:GlyphProfiles.skillLargeEight
-                if ($index -ne 3 -or $glyphs[0].Bounds.Height -lt 19 -or -not $sample -or
-                    [NikkeCollector.Glyphs]::Distance($glyphs[0],$sample.shape,$sample.aspect) -gt 0.06) { throw }
-                # Keep the fallback separate so the larger 8 cannot compete with a confidently read 9.
-                $number = '8'
-                if ($null -ne $script:NikkeDiagnosticReads) {
-                    $script:NikkeDiagnosticReads.Add([ordered]@{ method = 'large-eight'; value = $number })
-                }
-            }
-        }
-        elseif ($glyphs.Count -eq 2) {
-            $first,$last = $glyphs.Bounds
-            $overlap = [Math]::Min($first.Bottom,$last.Bottom) - [Math]::Max($first.Top,$last.Top)
-            if ($last.Width -ge $last.Height * 0.75 -and
-                $last.Left - $first.Right -le [Math]::Ceiling($rectangle.Height * 0.4) -and
-                $overlap -ge [Math]::Min($first.Height,$last.Height) * 0.75 -and
-                (Read-NikkeGlyph $glyphs[0] $script:GlyphProfiles.skills) -ceq '1') {
-                $number = '10'
-            }
-        }
-    }
-    catch { throw "第 $index 个技能。$($_.Exception.GetBaseException().Message)" }
-    if ($number -notmatch '^(?:[1-9]|10)$') {
-        throw "无法确认第 $index 个技能等级（有效字形 $($glyphs.Count)，读数 $number）。"
-    }
-    return [int]$number
-}
-
-function Read-NikkeSkills {
-    param([System.Drawing.Bitmap]$Image, [int]$OffsetY, $Frame)
-    $index = 0
-    foreach ($area in $script:SkillAreas) {
-        $index++
-        $rectangle = [Drawing.Rectangle]::new($area[0],($area[1] + $OffsetY),$area[2],$area[3])
-        if ($Frame -and $script:NikkeCaptureDiagnostics) {
-            $page = [pscustomobject]@{ Frame = $Frame }
-            Invoke-NikkeDiagnosticRead $script:NikkeCaptureDiagnostics "技能 $index" $page $rectangle {
-                param($observed)
-                Read-NikkeSkillLevel $observed.Frame.Image $rectangle $index
-            }
-        }
-        else { Read-NikkeSkillLevel $Image $rectangle $index }
-    }
-}
+. (Join-Path $PSScriptRoot 'SkillRecognition.ps1')
 
 function Read-NikkeCollection {
     param([System.Drawing.Bitmap]$Image, $Badge)
