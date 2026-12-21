@@ -142,6 +142,27 @@ function Test-RateReview {
         if ((Import-NikkeOutpostTable $PSCommandPath) -or (Import-NikkeOutpostTable '')) { throw '错误表格被接受。' }
         $script:NikkeOutpostTable = $null
         Assert-Reading (Read-NikkeOutpostRates $im).Values '1081/10963/107' '无表格'
+        $withoutUnit = $im.Clone()
+        try {
+            Paint-Box $withoutUnit ([Drawing.Color]::Black) 1575 710 15 27
+            Assert-Refused { Read-NikkeOutpostRates $withoutUnit } '单位'
+        }
+        finally { $withoutUnit.Dispose() }
+        & {
+            # A shifted label cannot overrule a conflicting primary read.
+            $shifted = $im.Clone()
+            $canvas = [Drawing.Graphics]::FromImage($shifted)
+            try {
+                $canvas.DrawImage($im,[Drawing.Rectangle]::new(1320,615,285,150),1315,615,285,150,[Drawing.GraphicsUnit]::Pixel)
+            }
+            finally { $canvas.Dispose() }
+            try {
+                Assert-Reading (Read-NikkeOutpostRates $shifted).Values '1081/10963/107' '无表格且右移'
+                function Read-NikkeRateLabel { return '108/M' }
+                Assert-Refused { Read-NikkeOutpostRates $shifted } '完整标签复核'
+            }
+            finally { $shifted.Dispose() }
+        }
         $script:NikkeOutpostTable = $table
 
         # Reuse only the rate crop. Its archive has no defense title.

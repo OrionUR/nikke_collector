@@ -1,5 +1,5 @@
 ﻿function Read-NikkeSkillCandidate {
-    param([Drawing.Bitmap]$Image, [Drawing.Rectangle]$Rectangle, [int]$Index, [int]$Threshold)
+    param([Drawing.Bitmap]$Image, [Drawing.Rectangle]$Rectangle, [int]$Index, [int]$Threshold, [bool]$Located)
     $minHeight = [Math]::Ceiling($Rectangle.Height * 0.7)
     $glyphs = @([NikkeCollector.Glyphs]::Segment($Image,$Rectangle,'White',$Threshold) |
         Where-Object { $_.Bounds.Height -ge $minHeight })
@@ -12,11 +12,18 @@
     if ($glyphs.Count -notin 1,2) { return $attempt }
     $first = $glyphs[0].Bounds
     $last = $glyphs[-1].Bounds
+    # Located badges include a margin on both sides. A long stroke at
+    # either edge can be the border or the clipped end of a digit.
+    if ($Located -and ($first.Left -le $Rectangle.Left -or $last.Right -ge $Rectangle.Right)) {
+        $attempt.clipped = $true
+        return $attempt
+    }
     # A lone 1 at the left edge of a 10 is not a centered level.
     if ([Math]::Abs(($first.Left+$last.Right-$Rectangle.Left-$Rectangle.Right)/2) -gt $Rectangle.Width*.18) {
         return $attempt
     }
     if ($glyphs.Count -eq 2) {
+        if ($first.Width -ge $first.Height*.68 -or $last.Width -lt $last.Height*.68) { return $attempt }
         $overlap = [Math]::Min($first.Bottom,$last.Bottom) - [Math]::Max($first.Top,$last.Top)
         if ($last.Left - $first.Right -gt [Math]::Ceiling($Rectangle.Height*.4) -or
             $overlap -lt [Math]::Max($first.Height,$last.Height)*.75) { return $attempt }
@@ -67,14 +74,14 @@
 }
 
 function Read-NikkeSkillLevel {
-    param([Drawing.Bitmap]$Image, [Drawing.Rectangle]$Rectangle, [int]$Index)
+    param([Drawing.Bitmap]$Image, [Drawing.Rectangle]$Rectangle, [int]$Index, [switch]$Located)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $decision = [ordered]@{ method='skill-decision'; reason='insufficient'; value=$null }
     try {
         $votes = [Collections.Generic.List[int]]::new()
         $single = $false
         foreach ($threshold in 185,155,175,195,210) {
-            $read = Read-NikkeSkillCandidate $Image $Rectangle $Index $threshold
+            $read = Read-NikkeSkillCandidate $Image $Rectangle $Index $threshold $Located.IsPresent
             if ($read.single) { $single = $true }
             if (-not $read.candidate) { continue }
             if ($threshold -eq 185 -and $read.primary) {
@@ -121,42 +128,32 @@ function Read-NikkeSkillLevel {
 
 function Read-NikkeSkills {
     param([Drawing.Bitmap]$Image, [int]$OffsetY, $Frame)
-    $areas = @(foreach ($area in $script:SkillAreas) {
-        [Drawing.Rectangle]::new($area[0],($area[1]+$OffsetY),$area[2],$area[3])
-    })
     $diagnostics = if ($Frame) { $script:NikkeCaptureDiagnostics }
     $page = [pscustomobject]@{ Frame=$Frame }
-    foreach ($pass in 0,1) {
-        try {
-            # Buffer the entire set. Never return a prefix from a failed layout.
-            $levels = foreach ($i in 0..2) {
-                $index = $i+1
-                $rectangle = $areas[$i]
-                if ($diagnostics) {
-                    Invoke-NikkeDiagnosticRead $diagnostics "技能 $index" $page $rectangle {
-                        param($observed)
-                        Read-NikkeSkillLevel $observed.Frame.Image $rectangle $index
-                    }
-                }
-                else { Read-NikkeSkillLevel $Image $rectangle $index }
-            }
-            return $levels
-        }
-        catch {
-            $failure = $_.Exception.GetBaseException()
-            if ($pass -or $failure.Data['NikkeSkillConflict'] -or $failure -is [OperationCanceledException]) { throw }
-            $timer = [Diagnostics.Stopwatch]::StartNew()
-            [int[]]$thresholds = @()
-            $areas = [NikkeCollector.LevelVision]::LocateSkills($Image,$OffsetY,[ref]$thresholds)
-            $layout = [ordered]@{ method='skill-layout'; thresholds=$thresholds; offset=$OffsetY
-                reason=$failure.Message; elapsedMs=[Math]::Round($timer.Elapsed.TotalMilliseconds,2) }
-            if ($null -ne $script:NikkeDiagnosticReads) { $script:NikkeDiagnosticReads.Add($layout) }
-            if ($diagnostics) {
-                $region = [Drawing.Rectangle]::new(2080,(950+$OffsetY),450,345)
-                $state = if ($areas) { 'observed' } else { 'error' }
-                Write-NikkeDiagnosticObservation $diagnostics '技能区域复核' $state $layout $areas $Frame $region
-            }
-            if (-not $areas) { throw }
-        }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    [int[]]$thresholds = @()
+    $areas = [NikkeCollector.LevelVision]::LocateSkills($Image,$OffsetY,[ref]$thresholds)
+    $layout = [ordered]@{ method='skill-layout'; thresholds=$thresholds; offset=$OffsetY
+        elapsedMs=[Math]::Round($timer.Elapsed.TotalMilliseconds,2) }
+    if ($null -ne $script:NikkeDiagnosticReads) { $script:NikkeDiagnosticReads.Add($layout) }
+    if ($diagnostics -and (-not $areas -or $thresholds.Count -gt 1 -or
+        [Math]::Abs($areas[0].X-2228) -gt 1 -or [Math]::Abs($areas[0].Y-1085-$OffsetY) -gt 1)) {
+        $region = [Drawing.Rectangle]::new(2080,(950+$OffsetY),450,345)
+        $state = if ($areas) { 'observed' } else { 'error' }
+        Write-NikkeDiagnosticObservation $diagnostics '技能区域复核' $state $layout $areas $Frame $region
     }
+    if (-not $areas) { throw '无法确认三个技能图标与等级标记的位置。' }
+    # Buffer all three values from this one complete layout.
+    $levels = foreach ($i in 0..2) {
+        $index = $i+1
+        $rectangle = $areas[$i]
+        if ($diagnostics) {
+            Invoke-NikkeDiagnosticRead $diagnostics "技能 $index" $page $rectangle {
+                param($observed)
+                Read-NikkeSkillLevel $observed.Frame.Image $rectangle $index -Located
+            }
+        }
+        else { Read-NikkeSkillLevel $Image $rectangle $index -Located }
+    }
+    return $levels
 }

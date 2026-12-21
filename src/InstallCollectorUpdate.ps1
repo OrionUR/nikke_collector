@@ -15,6 +15,8 @@ $backup = Join-Path $stage 'backup'
 $executable = Join-Path $targetPath 'NikkeCollector.exe'
 $installWindow = $null
 $panel = $null
+$script:startupConfirmed = $false
+$script:cleanupPlan = $null
 
 function Update-NikkeInstallerWindow {
     if ($installWindow) {
@@ -48,6 +50,7 @@ function Start-NikkeInstalledProgram {
             }
             Update-NikkeInstallerWindow
         }
+        $script:startupConfirmed = $true
     }
     finally {
         $env:NIKKE_COLLECTOR_STARTED_EVENT = $null
@@ -76,6 +79,17 @@ function Invoke-NikkeFileInstall {
             }
             Move-Item -LiteralPath (Join-Path $payloadPath $name) -Destination $path
             $movedNew.Add($name)
+        }
+        $script:cleanupPlan = $null
+        if ($ReadyEvent -and $PSScriptRoot -ieq (Join-Path $stage 'installer\src')) {
+            try {
+                $files = Get-NikkeInstalledStage $stage $targetPath $newVersion $movedOld.ToArray()
+                if ($files) {
+                    $script:cleanupPlan = @{ Stage=$stage; Target=$targetPath; Version=$newVersion
+                        Moved=$movedOld.ToArray(); Files=$files }
+                }
+            }
+            catch { Write-Verbose "暂存文件无法核实，保留原目录。$_" }
         }
         Start-NikkeInstalledProgram
     }
@@ -115,7 +129,7 @@ try {
         (Test-Path -LiteralPath (Join-Path $targetPath '.git'))) {
         throw '更新暂存目录与程序位置不匹配。'
     }
-    foreach ($directory in @($stage,$payloadPath,$targetPath)) {
+    foreach ($directory in @($stage,$payloadPath,$targetPath,$backup)) {
         if (Test-Path -LiteralPath $directory) {
             $item = Get-Item -LiteralPath $directory -Force
             if (-not $item.PSIsContainer -or $item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -186,4 +200,11 @@ finally {
         $installWindow.Close()
     }
     if ($previous) { $previous.Dispose() }
+}
+
+# Cleanup is outside the rollback boundary. Never undo an acknowledged
+# installation if another process has locked or changed its temporary files.
+if ($script:startupConfirmed -and -not $script:rollbackFailed -and -not $script:programRunning) {
+    try { Remove-NikkeInstalledStage $script:cleanupPlan $script:startupConfirmed }
+    catch { Write-Verbose "保留未能清理的暂存文件。$_" }
 }

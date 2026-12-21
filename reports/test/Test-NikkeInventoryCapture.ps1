@@ -154,4 +154,61 @@ try {
     if ($items.Count -or $script:views -ne 4) { throw '未在滚动后画面不再移动时结束。' }
 }
 finally { $sourceImage.Dispose() }
+& {
+    $mock = @{ Calls=0; Samples=@() }
+    function Read-NikkeText($Image,$Area,$Scale,$Ink) {
+        $i = $mock.Calls++
+        if ($mock.SingleScale -and $Scale -ne 4) { return '' }
+        return $mock.Samples[[Math]::Min($i,$mock.Samples.Count-1)]
+    }
+    function Read-Quantity([string[]]$Numbers) {
+        $mock.Calls=0
+        $mock.Samples=@($Numbers | ForEach-Object { "战斗数据辑持有数:$_" })
+        (Read-NikkeInventoryItem @{Frame=@{};CloseY=360} @{Kind='battleData'} -Materials).quantity
+    }
+    if ((Read-Quantity '42,633,82','42,633,823','42633823') -ne 42633823 -or $mock.Calls -lt 3) {
+        throw '未跳过残缺分组并跨尺度确认数量。'
+    }
+    foreach ($case in @(@('42,633,82'),@('42,,633'),@('42,633,'),@(',42'),@('42,633','42,634'),@('1'))) {
+        $mock.SingleScale = $case[0] -eq '1'
+        try { $null=Read-Quantity $case; throw "误接受了持有数 $case。" }
+        catch { if ($_.Exception.Message -notmatch '无法确认物品名称或持有数|持有数读数冲突') { throw } }
+    }
+}
+& {
+    $source = [Drawing.Bitmap]::new((Join-Path $FrameDirectory 'live-materials.png'))
+    $mock = @{ Calls=0 }
+    function Wait-NikkePage {
+        $mock.Calls++
+        $image=$source.Clone()
+        $g=[Drawing.Graphics]::FromImage($image)
+        try {
+            switch ($mode) {
+                hole { $g.FillRectangle([Drawing.Brushes]::White,644,325,112,112) }
+                first { $g.FillRectangle([Drawing.Brushes]::White,128,325,112,112) }
+                row { $g.FillRectangle([Drawing.Brushes]::White,100,455,2370,110) }
+                tail { $g.FillRectangle([Drawing.Brushes]::White,100,840,270,110) }
+                default { $g.FillRectangle([Drawing.Brushes]::White,100,315,2370,935) }
+            }
+        }
+        finally { $g.Dispose() }
+        $frame=$normalize.Invoke($null,@([IntPtr]::Zero,$client,$image))
+        [pscustomobject]@{Page='Materials';Frame=$frame}
+    }
+    function Read-NikkeText { if ($mode -eq 'empty' -or ($mode -eq 'once' -and $mock.Calls -eq 1)) { '暂无物品' } }
+    function Open-NikkeInventoryCard { throw '异常网格不应点击。' }
+    try {
+        foreach ($mode in 'hole','first','row','tail','zero','once','empty') {
+            $mock.Calls=0
+            try {
+                $items=Read-NikkeInventoryTab @{Page='Materials'; Frame=@{Window=[IntPtr]::Zero}} $fixtureProfiles.Materials $token
+                if ($mode -ne 'empty' -or $items.Count) { throw "网格误判为空库存 $mode" }
+            }
+            catch [FormatException] { if ($mode -eq 'empty' -or $_.Exception.Message -notmatch '空库存提示') { throw } }
+            if ($mock.Calls -ne 2) { throw "未独立判页两次 $mode" }
+        }
+    }
+    finally { $source.Dispose() }
+}
+'持有数分组、跨尺度确认、网格残缺、两帧空库存与定位失败分流通过。'
 '已验证物品规格、补读错页、成长套组漏字、物品栏超时提醒、长列表及滚动到底。'

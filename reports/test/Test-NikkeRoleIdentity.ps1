@@ -103,6 +103,46 @@ function Invoke-NikkeRolePages {
     return $Detail
 }
 
+& {
+    $evidence=@{starts=0;ends=0}
+    $emma=New-FixturePage Equipment '艾玛:战术升级' @() -IncludeVisual
+    $other=New-FixturePage Equipment '银华:战术升级' @() -IncludeVisual
+    $weak=New-FixturePage Equipment '艾玛:战术升级' @() -ElementOnly
+    $label=$script:NameLabels['艾玛:战术升级']
+    try {
+        Add-NikkeTacticalFrame $evidence @('战术','战术','战术升')
+        Add-NikkeTacticalFrame $evidence @('术升级','升级','升级')
+        if ($evidence.starts -ne 1 -or $evidence.ends -ne 1 -or
+            (Find-NikkeTacticalVariant $evidence $emma $emma @('战术','升级') $label)) { throw '同帧被重复确认。' }
+        Add-NikkeTacticalFrame $evidence @('战术升')
+        if (Find-NikkeTacticalVariant $evidence $emma $emma @('战术升') $label) { throw '残缺后缀被接受。' }
+        Add-NikkeTacticalFrame $evidence @('术升级')
+        if ((Find-NikkeTacticalVariant $evidence $emma $emma @('战术升','术升级') '') -cne $label) { throw '属性与武器未能确认战术升级。' }
+        foreach ($case in @(
+            @($emma,$weak,'战术升',$label),@($emma,$other,'战术升',$label),
+            @($other,$other,'战术升',$label),@($emma,$emma,'银华:',''),@($emma,$emma,'战术升','艾玛'),
+            @($emma,$emma,'华:战术升级','')
+        )) {
+            if (Find-NikkeTacticalVariant $evidence $case[0] $case[1] @($case[2],'术升级') $case[3]) { throw '误接受了武器缺失或身份冲突。' }
+        }
+        $saved=$script:NikkeIdentityRoster['银华:战术升级']
+        try {
+            $script:NikkeIdentityRoster['银华:战术升级']=$script:NikkeIdentityRoster['艾玛:战术升级']
+            if (Find-NikkeTacticalVariant $evidence $emma $emma @('战术升','术升级') $label) { throw '多个战术升级候选时仍接受了搜索词。' }
+        }
+        finally { $script:NikkeIdentityRoster['银华:战术升级']=$saved }
+    }
+    finally { $emma.Frame.Dispose(); $other.Frame.Dispose(); $weak.Frame.Dispose() }
+}
+foreach ($case in @(@('女仆','普丽瓦蒂:不友善的女仆',6),@('士兵0','士兵OW',3))) {
+    $part,$identity,$size=$case
+    if (@(Get-NikkeRepeatedFragmentPeers @($part)).Count -or
+        @(Get-NikkeRepeatedFragmentPeers @($part,$part)).Count -ne $size) { throw "重复残片范围错误 $part" }
+    $label=$script:NameLabels[$identity]
+    Assert-FixtureName (New-FixturePage Equipment $identity @($part,$part) -IncludeVisual) $label ''
+    Assert-FixtureName (New-FixturePage Equipment $identity @($part,$part) -ElementOnly) '' $label
+    Assert-FixtureName (New-FixturePage Equipment $identity @($part,$part)) '' $label
+}
 foreach ($pair in $pairs) {
     $baseName = $script:NameLabels[$pair.Base]
     $variantName = $script:NameLabels[$pair.Variant]

@@ -22,6 +22,7 @@ $script:NikkeIdentityWeaponIcons = Get-Content -LiteralPath (Join-Path $PSScript
 
 function Initialize-NikkeIdentityPeers {
     $script:NikkeIdentityPeers = @{}
+    $script:NikkeTacticalVariants = @($script:NameLabels.Keys | Where-Object { $_.EndsWith(':战术升级') } | Sort-Object)
     $script:NikkeSharedShortNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $keys = @($script:NameLabels.Keys)
     foreach ($short in $keys) {
@@ -66,6 +67,66 @@ function Get-NikkeIdentityPeers {
         }
     }
     $keys | Sort-Object
+}
+
+function Get-NikkeRepeatedFragmentPeers {
+    param([string[]]$Samples)
+    $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($group in ($Samples | Group-Object -CaseSensitive)) {
+        $part = $group.Name.Trim(':')
+        if ($group.Count -lt 2 -or $part.Length -lt 2 -or '战术升级'.Contains($part)) { continue }
+        # For mixed names keep the entire family. A noisy Latin suffix
+        # such as 0 instead of O cannot select an individual soldier.
+        if ($part -cmatch '^([\u4e00-\u9fff]{2,})[A-Z0-9]') {
+            $prefix = '^' + $Matches[1] + '[A-Z]'
+            $candidates = @($script:NameLabels.Keys.Where({ $_ -cmatch $prefix }))
+        }
+        else { $candidates = @($script:NameLabels.Keys.Where({ $_.Contains($part) })) }
+        if ($candidates.Count -lt 2) { continue }
+        foreach ($candidate in $candidates) {
+            [void]$keys.Add($candidate)
+            if ($script:NikkeIdentityPeers.ContainsKey($candidate)) {
+                $keys.UnionWith($script:NikkeIdentityPeers[$candidate])
+            }
+        }
+    }
+    $keys | Sort-Object
+}
+
+function Add-NikkeTacticalFrame {
+    param($Evidence, [string[]]$Fragments)
+    # Count independent frames, never the number of OCR styles in one frame.
+    $left = 0
+    $right = 0
+    foreach ($fragment in $Fragments) {
+        $part = ($fragment -split ':')[-1]
+        if ($part.Length -lt 2) { continue }
+        if ('战术升级'.StartsWith($part,[StringComparison]::Ordinal)) { $left = [Math]::Max($left,$part.Length) }
+        if ('战术升级'.EndsWith($part,[StringComparison]::Ordinal)) { $right = [Math]::Max($right,$part.Length) }
+    }
+    if ($left) { $Evidence.starts++ }
+    if ($right) { $Evidence.ends++ }
+}
+
+function Find-NikkeTacticalVariant {
+    param($Evidence, $Initial, $Current, [string[]]$Samples, [string]$Query)
+    if ($Evidence.starts -lt 2 -or $Evidence.ends -lt 2 -or $script:NikkeTacticalVariants.Count -lt 2) { return }
+    # Only the repeated, complete suffix can exclude the ordinary versions.
+    # Both the starting and final page must independently identify one variant.
+    $first = Read-NikkeIdentityEvidence $Initial $script:NikkeTacticalVariants -RequireBoth
+    if (-not $first.Name) { return }
+    $key = Get-NikkeNameKey $first.Name
+    if ($Query -and (Get-NikkeNameKey $Query) -cne $key) { return }
+    $base = $key.Split(':')[0]
+    foreach ($sample in $Samples) {
+        $prefix = $sample.Split(':')[0]
+        if ($script:NameLabels.ContainsKey($prefix) -and $prefix -cne $base) { return }
+        if ($prefix -and $sample.Contains(':') -and -not $base.EndsWith($prefix) -and
+            $script:NikkeTacticalVariants.Where({ $_.Split(':')[0].EndsWith($prefix) },'First').Count) { return }
+        if ($script:NameLabels.ContainsKey($sample) -and $sample -cnotin $base,$key) { return }
+    }
+    $last = Read-NikkeIdentityEvidence $Current $script:NikkeTacticalVariants -RequireBoth
+    if ($first.Name -ceq $last.Name) { return $first.Name }
 }
 
 function Find-NikkeExplicitVariant {
@@ -141,11 +202,11 @@ function Read-NikkeIdentitySquad {
 }
 
 function Read-NikkeIdentityEvidence {
-    param($Page, [string[]]$Candidates)
+    param($Page, [string[]]$Candidates, [switch]$RequireBoth)
     $image = $Page.Frame.Image
     $element = Read-NikkePrimaryElement $image $Page.OffsetY
     $weapon = Read-NikkeWeaponType $image $Page.OffsetY
-    $squad = if ($Candidates.Where({ $script:NikkeIdentitySquads.ContainsKey($_) },'First').Count) {
+    $squad = if (-not $RequireBoth -and $Candidates.Where({ $script:NikkeIdentitySquads.ContainsKey($_) },'First').Count) {
         Read-NikkeIdentitySquad $image $Page.OffsetY
     }
     $remaining = @(foreach ($key in $Candidates) {

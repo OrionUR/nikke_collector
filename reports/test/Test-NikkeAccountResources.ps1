@@ -15,28 +15,7 @@ $project = Split-Path (Split-Path $PSScriptRoot)
 . (Join-Path $project 'src\AccountResources.ps1')
 $profiles = Get-NikkeInventoryProfiles
 
-function Resize-ResourceFixture {
-    param([Drawing.Bitmap]$Image, [int]$Width, [int]$Height)
-    $result = [Drawing.Bitmap]::new($Width, $Height, [Drawing.Imaging.PixelFormat]::Format32bppRgb)
-    $graphics = [Drawing.Graphics]::FromImage($result)
-    $attributes = [Drawing.Imaging.ImageAttributes]::new()
-    try {
-        $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-        $graphics.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-        $attributes.SetWrapMode([Drawing.Drawing2D.WrapMode]::TileFlipXY)
-        $graphics.DrawImage($Image, [Drawing.Rectangle]::new(0,0,$Width,$Height), 0,0,
-            $Image.Width, $Image.Height, [Drawing.GraphicsUnit]::Pixel, $attributes)
-        return $result
-    }
-    catch {
-        $result.Dispose()
-        throw
-    }
-    finally {
-        $attributes.Dispose()
-        $graphics.Dispose()
-    }
-}
+. (Join-Path $PSScriptRoot 'ResourceFixtures.ps1')
 
 function Use-ResourceFixture {
     param([string]$Name, [scriptblock]$Test, $Archive)

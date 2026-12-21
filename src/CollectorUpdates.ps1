@@ -285,6 +285,72 @@ function Expand-NikkeReleaseArchive {
     return [pscustomobject]@{ Stage = $Stage; Payload = $payload; Target = $Target }
 }
 
+# Snapshot only this installer's stage after the move. Unknown files (including
+# user files inside an old src), links and inconsistent backups veto cleanup.
+function Get-NikkeInstalledStage {
+    param([string]$Stage, [string]$Target, [version]$Version, [string[]]$Moved)
+    $root = [IO.Path]::GetFullPath($Stage)
+    $program = [IO.Path]::GetFullPath($Target)
+    if ($root -ieq $program -or [IO.Path]::GetDirectoryName($root) -ine [IO.Path]::GetDirectoryName($program) -or
+        [IO.Path]::GetFileName($root) -cnotmatch '^\.nikke-update-[a-f0-9]{32}$' -or
+        [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $program 'NikkeCollector.exe')).ProductVersion -cne "$Version") { return }
+
+    $zip = "NikkeCollector-v$Version-win-x64.zip"
+    $allowed = @('backup','package','installer','installer\src','installer\src\CollectorUpdates.ps1',
+        'installer\src\InstallCollectorUpdate.ps1',$zip,"$zip.sha256")
+    $pending = [Collections.Generic.Queue[string]]::new()
+    $pending.Enqueue($root)
+    $manifest = [ordered]@{}
+    while ($pending.Count) {
+        $path = $pending.Dequeue()
+        $attributes = [IO.File]::GetAttributes($path)
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+        $directory = [bool]($attributes -band [IO.FileAttributes]::Directory)
+        if ($path -cne $root) {
+            $relative = $path.Substring($root.Length+1)
+            if ($relative.StartsWith('backup\', [StringComparison]::Ordinal)) {
+                $old = $relative.Substring(7)
+                $entry = $old.Split('\')[0]
+                if ($entry -cnotin $Moved -or $entry -cnotin $script:NikkeInstallEntries) { return }
+                $current = Join-Path $program $old
+                if ($directory -ne [IO.Directory]::Exists($current) -or
+                    (-not $directory -and -not [IO.File]::Exists($current))) { return }
+            }
+            elseif ($relative -cnotin $allowed -or
+                $directory -ne ($relative -cin 'backup','package','installer','installer\src')) { return }
+        }
+        if ($directory) {
+            $manifest[$path] = 'directory'
+            foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($path)) { $pending.Enqueue($child) }
+        }
+        else { $manifest[$path] = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash }
+    }
+    foreach ($name in $allowed) {
+        if (-not $manifest.Contains((Join-Path $root $name))) { return }
+    }
+    $line = [IO.File]::ReadAllText((Join-Path $root "$zip.sha256")).Trim()
+    if ($line -notmatch '^([a-f0-9]{64})\s+\*?(.+)$' -or $Matches[2] -cne $zip -or
+        $Matches[1] -ine $manifest[(Join-Path $root $zip)]) { return }
+    return $manifest
+}
+
+function Remove-NikkeInstalledStage {
+    param($Plan, [bool]$Started)
+    if (-not $Started -or -not $Plan.Files) { return }
+    $check = Get-NikkeInstalledStage $Plan.Stage $Plan.Target $Plan.Version $Plan.Moved
+    if (-not $check -or $check.Count -ne $Plan.Files.Count) { return }
+    foreach ($path in $check.Keys) {
+        if ($check[$path] -cne $Plan.Files[$path]) { return }
+    }
+    # Children before parents. Never recurse or enumerate sibling stages.
+    $paths = [string[]]@($check.Keys)
+    [Array]::Reverse($paths)
+    foreach ($path in $paths) {
+        if ($check[$path] -ceq 'directory') { [IO.Directory]::Delete($path,$false) }
+        else { [IO.File]::Delete($path) }
+    }
+}
+
 function New-NikkeUpdateStage {
     param($Release,[string]$ProgramDirectory,[Threading.CancellationToken]$Cancellation,[scriptblock]$OnProgress)
     $target = if (Test-Path -LiteralPath (Join-Path $ProgramDirectory '.git')) {

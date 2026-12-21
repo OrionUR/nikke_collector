@@ -18,6 +18,15 @@ $project = Split-Path (Split-Path $PSScriptRoot)
 . (Join-Path $project 'src\Recognition.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+# Older archives stored only the digits, without all three icons.
+function Read-LegacySkillCrop([Drawing.Bitmap]$Image) {
+    $index = 0
+    foreach ($box in @(@(2230,1086,30,17),@(2230,1191,30,17),@(2393,1155,47,23))) {
+        $index++
+        Read-NikkeSkillLevel $Image ([Drawing.Rectangle]::new($box[0],$box[1],$box[2],$box[3])) $index
+    }
+}
+
 function Use-NikkeDetailEvidence {
     param($Archive, [string]$NamePattern, [scriptblock]$Check, [int[]]$Origin)
     $entries = @($Archive.Entries | Where-Object Name -like $NamePattern)
@@ -78,7 +87,7 @@ if ($PSCmdlet.ParameterSetName -ceq 'SkillLevels') {
         foreach ($id in $expected.Keys) {
             Use-NikkeDetailEvidence $archive "$id-Read-技能等级-Crop-*-2967x1669.png" {
                 param($image)
-                $actual = (Read-NikkeSkills $image 0) -join ','
+                $actual = (Read-LegacySkillCrop $image) -join ','
                 if ($actual -cne $expected[$id]) { throw "技能样张 $id 应读为 $($expected[$id])，实测 $actual。" }
                 if ($id -ceq '00025') {
                     # Four adjacent white pixels make a separate glyph-sized speck, but not a digit.
@@ -89,7 +98,7 @@ if ($PSCmdlet.ParameterSetName -ceq 'SkillLevels') {
                         foreach ($dy in 0,1) { $image.SetPixel(($x + $dx),($area.Top + $dy),[Drawing.Color]::White) }
                     }
                     $raw = [NikkeCollector.Glyphs]::Segment($image,$area,'White')
-                    if ($raw.Count -lt 2 -or ((Read-NikkeSkills $image 0) -join ',') -cne '8,8,8') {
+                    if ($raw.Count -lt 2 -or ((Read-LegacySkillCrop $image) -join ',') -cne '8,8,8') {
                         throw '单字 8 旁的独立亮点改变了识别结果。'
                     }
                 }
@@ -106,7 +115,7 @@ if ($PSCmdlet.ParameterSetName -ceq 'SkillLevels') {
             foreach ($id in $olderSkills.Keys) {
                 Use-NikkeDetailEvidence $earlier "$id-Read-技能等级-Crop-*.png" {
                     param($image)
-                    $actual = (Read-NikkeSkills $image 0) -join ','
+                    $actual = (Read-LegacySkillCrop $image) -join ','
                     if ($actual -cne $olderSkills[$id]) { throw "较早样张 $id 应读为 $($olderSkills[$id])，实测 $actual。" }
                 } -Origin @(2205,1056)
             }
@@ -181,7 +190,7 @@ if ($PSCmdlet.ParameterSetName -ceq 'Readings') {
         }
         Use-NikkeDetailEvidence $readings '00003-Read-技能等级-Crop-*.png' {
             param($image)
-            if ((@(Read-NikkeSkills $image 0) -join '/') -cne '10/7/9') { throw '米哈拉技能应读为 10 / 7 / 9。' }
+            if ((@(Read-LegacySkillCrop $image) -join '/') -cne '10/7/9') { throw '米哈拉技能应读为 10 / 7 / 9。' }
         } -Origin @(2205,1056)
         Use-NikkeDetailEvidence $readings '00011-Read-腿部-第-1-条词条-Crop-*.png' {
             param($image)
@@ -323,7 +332,7 @@ try {
     } -Origin @(2295,222)
     Use-NikkeDetailEvidence $coreSkill '00003-Read-技能等级-Crop-*.png' {
         param($image)
-        if ((@(Read-NikkeSkills $image 0) -join '/') -cne '10/5/10') { throw '丽塔技能应为 10 / 5 / 10。' }
+        if ((@(Read-LegacySkillCrop $image) -join '/') -cne '10/5/10') { throw '丽塔技能应为 10 / 5 / 10。' }
     } -Origin @(2205,1056)
 }
 finally { $coreSkill.Dispose() }

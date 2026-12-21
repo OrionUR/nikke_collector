@@ -13,6 +13,7 @@ namespace NikkeCollector
     {
         private const int FirstCardX = 132;
         private const int CardSpacing = 129;
+        private const int CardColumns = 18;
         private const int CardSize = 104;
         private const int GridTop = 320;
         private const int GridBottom = 1244;
@@ -37,20 +38,67 @@ namespace NikkeCollector
 
         public static Rectangle[] InventoryCards(Bitmap image)
         {
+            bool complete;
+            Rectangle[] cards = LocateInventory(image, out complete);
+            return complete ? cards : new Rectangle[0];
+        }
+
+        public static Rectangle[] LocateInventory(Bitmap image, out bool complete)
+        {
             Rectangle grid = new Rectangle(0, GridTop - 5, image.Width, GridBottom - GridTop + 10);
             byte[] pixels = Raster.ReadPixels(image, grid);
+            // Compare all rows in one raster. The centre of the matching
+            // range is less sensitive to antialiasing along either edge.
+            var best = new List<Rectangle[]>();
+            for (int dx = -8; dx <= 8; dx++)
+            {
+                Rectangle[] trial = FindCards(pixels, grid, FirstCardX + dx);
+                if (best.Count != 0 && trial.Length < best[0].Length) continue;
+                if (best.Count != 0 && trial.Length > best[0].Length) best.Clear();
+                best.Add(trial);
+            }
+            Rectangle[] selected = best[best.Count / 2];
+            complete = IsPackedGrid(selected, pixels, grid);
+            return selected;
+        }
+
+        private static bool IsPackedGrid(Rectangle[] cards, byte[] pixels, Rectangle grid)
+        {
+            if (cards.Length == 0 || cards[0].X > FirstCardX + 8 ||
+                cards[0].Y >= GridTop + CardSpacing + 2) return false;
+            for (int i = 1; i < cards.Length; i++)
+            {
+                if (cards[i].X != cards[0].X + (i % CardColumns) * CardSpacing ||
+                    Math.Abs(cards[i].Y - cards[0].Y - (i / CardColumns) * CardSpacing) > 2) return false;
+            }
+            // A final row with both anchors obscured must not disappear.
+            int next = cards[cards.Length - 1].Y + CardSpacing;
+            for (int y = next - 2; y <= next + 2 && y <= GridBottom - CardSize; y++)
+                for (int column = 2; column < CardColumns; column++)
+                    if (IsCardTop(pixels, grid, cards[0].X + column * CardSpacing, y)) return false;
+            return true;
+        }
+
+        private static Rectangle[] FindCards(byte[] pixels, Rectangle grid, int firstX)
+        {
             List<Rectangle> cards = new List<Rectangle>();
             for (int y = GridTop; y <= GridBottom - CardSize; y++)
             {
-                if (!IsCardTop(pixels, grid, FirstCardX, y))
-                    continue;
+                int anchor = firstX;
+                if (!IsCardTop(pixels, grid, anchor, y))
+                {
+                    // Still expose a row with its leading card missing so
+                    // the caller can reject the partial grid and reacquire.
+                    anchor += CardSpacing;
+                    if (!IsCardTop(pixels, grid, anchor, y)) continue;
+                }
 
                 // The dark rim can occupy two rows after rescaling. Keep the darker one.
-                if (CardRim(pixels, grid, FirstCardX, y + 1) < CardRim(pixels, grid, FirstCardX, y))
+                if (CardRim(pixels, grid, anchor, y + 1) < CardRim(pixels, grid, anchor, y))
                     y++;
-                for (int column = 0; column < 18; column++)
+                for (int column = 0; column < CardColumns; column++)
                 {
-                    int x = FirstCardX + column * CardSpacing;
+                    int x = firstX + column * CardSpacing;
                     if (IsCardTop(pixels, grid, x, y) || IsCardTop(pixels, grid, x, y - 1) ||
                         IsCardTop(pixels, grid, x, y + 1))
                         cards.Add(new Rectangle(x, y, CardSize, CardSize));

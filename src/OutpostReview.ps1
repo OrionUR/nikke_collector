@@ -15,12 +15,54 @@ $script:NikkeOutpostTable = Import-NikkeOutpostTable (Join-Path $PSScriptRoot 'o
 $script:NikkeOutpostTitle = [Drawing.Rectangle]::new(975,164,289,103)
 $script:NikkeRateFields = @(
     @{ Key='credit'; Ink='Gold'; Area=[Drawing.Rectangle]::new(1377,646,46,29)
-       Label=[Drawing.Rectangle]::new(1377,646,70,29); AdditionalStrengths=@(134,136,110) },
+       Label=[Drawing.Rectangle]::new(1377,646,73,29); Unit='M'; AdditionalStrengths=@(134,136,110) },
     @{ Key='battleData'; Ink='Blue'; Area=[Drawing.Rectangle]::new(1514,646,50,29)
-       Label=[Drawing.Rectangle]::new(1514,646,74,29); AdditionalStrengths=@(90,117,118,110,116,113,115) },
+       Label=[Drawing.Rectangle]::new(1514,646,77,29); Unit='M'; AdditionalStrengths=@(90,117,118,110,116,113,115) },
     @{ Key='coreDust'; Ink='Red'; Area=[Drawing.Rectangle]::new(1514,709,53,29)
-       Label=[Drawing.Rectangle]::new(1514,709,74,29); AdditionalStrengths=@(100,113,115) }
+       Label=[Drawing.Rectangle]::new(1514,709,77,29); Unit='H'; AdditionalStrengths=@(100,113,115) }
 )
+$script:NikkeLabelStrengths = @(107,109,110,112,113,115,116)
+
+function Get-NikkeRateBoundary {
+    param([Drawing.Bitmap]$Image, $Field)
+    # The slash and unit must be visible even without a usable defense title.
+    # Read their position before the narrow masks can vote on a clipped value.
+    $positions = [Collections.Generic.List[int]]::new()
+    foreach ($t in $script:NikkeLabelStrengths + @(80,86,92,118,120,122,124)) {
+        $glyphs = @([NikkeCollector.ResourceVision]::RateDigits($Image,$Field.Label,$Field.Ink,$t) |
+            Where-Object { $_.Bounds.Height -ge 11 })
+        if ($glyphs.Count -lt 3) { continue }
+        $unit = [NikkeCollector.LevelVision]::RateUnit($glyphs[-2],$glyphs[-1])
+        if ($unit -eq '?') { continue }
+        if ($unit -cne $Field.Unit) { throw "前哨基地产出单位不符（$unit）。" }
+        $x = $glyphs[-2].Bounds.Left
+        if ($x - $glyphs[-3].Bounds.Right -gt 8 -or $glyphs[0].Bounds.Left -le $Field.Label.Left) { continue }
+        $positions.Add($x)
+        if ($positions.Count -eq 2) {
+            if ([Math]::Abs($positions[0]-$x) -gt 1) { break }
+            return [Math]::Min($positions[0],$x)
+        }
+    }
+    throw "无法确认前哨基地的 $($script:NikkeMaterialNames[$Field.Key]) 数字边界或单位。"
+}
+
+function Test-NikkeRateAgreement {
+    param([Drawing.Bitmap]$Image, $Field, [long]$Value, $Trace)
+    $expected = "$Value/$($Field.Unit)"
+    if ($null -ne $script:NikkeDiagnosticReads) {
+        $script:NikkeDiagnosticReads.Add([ordered]@{ method='outpost-label-review'; field=$Field.Key })
+    }
+    $hits = 0
+    foreach ($t in $script:NikkeLabelStrengths + @(118,120,122,124)) {
+        if ($t -eq 118 -and ($hits -or $Field.Key -cne 'coreDust')) { break }
+        $label = Read-NikkeRateLabel $Image $Field $t
+        if (-not $label) { continue }
+        $Trace.Add([ordered]@{ threshold=$t; label=$label })
+        if ($label -cne $expected) { return $false }
+        $hits++
+    }
+    return $hits -ge 2
+}
 
 function Read-NikkeRateLabel {
     param([Drawing.Bitmap]$Image, $Field, [int]$Strength)
@@ -89,7 +131,7 @@ function Confirm-NikkeOutpostRates {
         $expected = "$number/$($script:NikkeOutpostTable.units.$key)"
         $counts = 0
         # Too low fills a 0 into an 8. Too high breaks the left stroke of a 0.
-        $Review.labels[$key] = @(foreach ($strength in 107,109,110,112,113,115,116) {
+        $Review.labels[$key] = @(foreach ($strength in $script:NikkeLabelStrengths) {
             $label = Read-NikkeRateLabel $Image $field $strength
             [ordered]@{ threshold=$strength; label=$(if ($label) { $label }) }
             if (-not $label) { continue }

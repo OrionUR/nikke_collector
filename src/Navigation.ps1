@@ -156,6 +156,7 @@ function Get-NikkePage {
                 @{ Area = @(3,30,118,40); Scale = 2; Ink = 'Original' }
                 @{ Area = @(3,30,118,40); Scale = 3; Ink = 'Light' }
                 @{ Area = @(3,27,126,46); Scale = 3; Ink = 'Light' }
+                @{ Area = @(17,38,91,28); Scale = 2; Ink = 'Original' }
             )
             $titleReads = [Collections.Generic.List[string]]::new()
             $titleConfirmed = $false
@@ -181,8 +182,11 @@ function Get-NikkePage {
                 if ($light -cne $expectedTab) {
                     $original = Read-NikkeText $Image $label 2
                     if ($original -cne $expectedTab) {
-                        $tabReads.Add("y=$($label[1]) 亮字「$light」原色「$original」")
-                        continue
+                        $larger = Read-NikkeText $Image $label 3
+                        if ($larger -cne $expectedTab) {
+                            $tabReads.Add("y=$($label[1]) 亮字「$light」原色「$original」放大「$larger」")
+                            continue
+                        }
                     }
                 }
                 $tabConfirmed = $true

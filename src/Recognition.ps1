@@ -6,11 +6,6 @@ $script:AffixNames = @(
 )
 . (Join-Path $PSScriptRoot 'DataCode.ps1')
 $script:NikkeAffixTiers = (Read-NikkeDataDictionary).Affixes
-$script:SkillAreas = @(
-    @(2230,1086,30,17),
-    @(2230,1191,30,17),
-    @(2393,1155,47,23)
-)
 $script:GearLevelAreas = [ordered]@{
     '头部' = @(2152,1048,27,27)
     '身躯' = @(2328,1060,27,27)
@@ -229,9 +224,14 @@ function Read-NikkeRoleName {
     param($Role, [Threading.CancellationToken]$Cancellation, [switch]$VerifySelection, [string]$VerifiedQuery)
     $samples = [Collections.Generic.List[string]]::new()
     $tabs = @($Role.Detail, $Role.Skills, $Role.ReturnDetail).Where({ $null -ne $_ })
+    $active = $tabs[-1]
+    $tactical = @{ starts=0; ends=0 }
     foreach ($tab in $tabs) {
-        foreach ($candidate in @(Read-NikkeNameFragment $tab.Frame.Image)) { $samples.Add($candidate) }
+        $fragments = @(Read-NikkeNameFragment $tab.Frame.Image)
+        foreach ($candidate in $fragments) { $samples.Add($candidate) }
     }
+    # Follow only the active tab and subsequent frames with the same signature.
+    Add-NikkeTacticalFrame $tactical $fragments
     $name = Resolve-NikkeNameFragments $samples.ToArray()
     $marqueeNames = @($script:VariantLabels.Base | Where-Object Length -ge 4)
     if ($VerifySelection) {
@@ -252,7 +252,6 @@ function Read-NikkeRoleName {
         foreach ($candidate in @(Read-NikkeNameFragment $tab.Frame.Image -Context)) { $samples.Add($candidate) }
     }
     $watch = Start-NikkeCaptureClock
-    $active = $tabs[-1]
     $signature = $active.Signature
     $window = if ($active.Frame.Window) { $active.Frame.Window } else { [IntPtr]::Zero }
     $uniqueSuffix = if ($VerifiedQuery) { Get-NikkeUniqueQuerySuffix $VerifiedQuery }
@@ -263,19 +262,25 @@ function Read-NikkeRoleName {
     do {
         $name = Resolve-NikkeNameFragments $samples.ToArray()
         $peers = @(Get-NikkeIdentityPeers $name $samples.ToArray())
-        if ($peers.Count) {
+        $fragmentOnly = $false
+        if (-not $name -and -not $peers.Count) {
+            $peers = @(Get-NikkeRepeatedFragmentPeers $samples.ToArray())
+            $fragmentOnly = $peers.Count -gt 1
+        }
+        if ($peers.Count -and -not $fragmentOnly) {
             $explicit = Find-NikkeExplicitVariant $samples.ToArray() $peers
             if ($explicit) { return $explicit }
             if ($queryKey -and $peers -ccontains $queryKey -and
                 -not $samples.Where({ $_ -cne $queryKey -and $script:NameLabels.ContainsKey($_) -and
                     -not $script:NikkeSharedShortNames.Contains($_) },'First').Count -and
                 (Confirm-NikkeVariantSuffix $uniqueSuffix $samples.ToArray())) { return $VerifiedQuery }
-
-            $groupKey = $peers -join '|'
+        }
+        if ($peers.Count) {
+            $groupKey = "$fragmentOnly|" + ($peers -join '|')
             if ($evidenceKey -cne $groupKey) {
                 $evidenceKey = $groupKey
                 foreach ($tab in $tabs) {
-                    $identity = Read-NikkeIdentityEvidence $tab $peers
+                    $identity = Read-NikkeIdentityEvidence $tab $peers -RequireBoth:$fragmentOnly
                     if ($identity.Name) { return $identity.Name }
                     $identityDetail = $identity.Detail
                 }
@@ -304,10 +309,17 @@ function Read-NikkeRoleName {
             if (-not [NikkeCollector.Raster]::SameRoleShape($signature, $shape)) {
                 throw '读取滚动角色名时，详情页身份发生变化。'
             }
-            foreach ($candidate in @(Read-NikkeNameFragment $frame.Image)) { $samples.Add($candidate) }
+            $fragments = @(Read-NikkeNameFragment $frame.Image)
+            foreach ($candidate in $fragments) { $samples.Add($candidate) }
+            Add-NikkeTacticalFrame $tactical $fragments
+            if ($tactical.starts -ge 2 -and $tactical.ends -ge 2) {
+                $current = [pscustomobject]@{ Frame=$frame; OffsetY=$active.OffsetY }
+                $variant = Find-NikkeTacticalVariant $tactical $active $current $samples.ToArray() $VerifiedQuery
+                if ($variant) { return $variant }
+            }
             if ($peers.Count -and -not $freshIdentityRead) {
                 $freshIdentityRead = $true
-                $identity = Read-NikkeIdentityEvidence ([pscustomobject]@{ Frame = $frame; OffsetY = $active.OffsetY }) $peers
+                $identity = Read-NikkeIdentityEvidence ([pscustomobject]@{ Frame = $frame; OffsetY = $active.OffsetY }) $peers -RequireBoth:$fragmentOnly
                 if ($identity.Name) { return $identity.Name }
                 $identityDetail = $identity.Detail
             }

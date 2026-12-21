@@ -23,7 +23,14 @@ $newHash = (Get-FileHash -LiteralPath $newExe).Hash
 $newVersion = [version](Get-Item -LiteralPath $newExe).VersionInfo.ProductVersion
 [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($newExe))
 $installer = [NikkeCollector.PackagedRuntime]::PrepareInstaller($testPayload,$testStage)
-$testInstaller = Join-Path (Split-Path -Parent $installer) 'InstallTest.ps1'
+$testInstaller = $installer
+foreach ($file in $ArchivePath,"$ArchivePath.sha256") {
+    Copy-Item -LiteralPath $file -Destination $testStage
+}
+$sibling = Join-Path $root ('.nikke-update-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($sibling)
+$unrelated = Join-Path $sibling 'keep.txt'
+[IO.File]::WriteAllText($unrelated,'unrelated')
 # 测试窗口移至屏幕外。更新逻辑和交接信号均取自发布包。
 $text = [IO.File]::ReadAllText($installer)
 $position = '$installWindow.WindowStartupLocation = ''CenterScreen'''
@@ -65,6 +72,18 @@ function Start-Process {
     param($FilePath,$WorkingDirectory,$WindowStyle,[switch]$PassThru)
     if ($FilePath -ine $testExe -or $WorkingDirectory -ine $testTarget -or -not $PassThru) { throw '重启入口不符。' }
     $probe.Launches++
+    if (-not $script:cleanupPlan.Files -or $script:startupConfirmed) { throw '启动前未正确记录暂存文件。' }
+    Remove-NikkeInstalledStage $script:cleanupPlan $false
+    if ((Get-FileHash (Join-Path $testStage 'backup\NikkeCollector.exe')).Hash -cne $oldHash) {
+        throw '未收到启动确认就清理了备份。'
+    }
+    $extra = Join-Path $testStage 'backup\src\unknown.txt'
+    [IO.File]::WriteAllText($extra,'not owned')
+    Remove-NikkeInstalledStage $script:cleanupPlan $true
+    if (-not (Test-Path -LiteralPath $extra) -or -not (Test-Path -LiteralPath $testPayload)) {
+        throw '误清理了含额外文件的暂存目录。'
+    }
+    [IO.File]::Delete($extra)
     $probe.Restart = $panel.Phase.Text -eq '正在重启采集器' -and $installWindow.IsVisible
     $installWindow.Close()
     $probe.Locked = $installWindow.IsVisible
@@ -90,6 +109,9 @@ try {
         $env:NIKKE_COLLECTOR_UPDATED_TO -cne $newVersion.ToString() -or $env:NIKKE_COLLECTOR_UPDATED_FROM -cne $oldVersion.ToString()) {
         throw "安装进度、回滚重试或启动交接不符。$(ConvertTo-Json $probe -Compress)"
     }
-    '已验证安装器就绪信号、文件替换失败回滚、点击重试、禁止关闭、重启状态与新版窗口就绪信号。'
+    if ((Test-Path -LiteralPath $testStage) -or [IO.File]::ReadAllText($unrelated) -cne 'unrelated') {
+        throw '安装成功后未正确清理本次暂存目录，或影响了其他目录。'
+    }
+    '已验证安装器交接、失败回滚、重试、禁止关闭、启动确认及清理边界。'
 }
 finally { $guard.Stop(); $testReady.Dispose() }
