@@ -94,13 +94,6 @@ function Open-FixtureCrop($File,$X,$Y) {
     finally { $bmp.Dispose(); $g.Dispose() }
 }
 
-function Get-FixtureView($Image,$Width) {
-    if ($Width -eq 2560) { return $Image.Clone() }
-    $small = Resize-ResourceFixture $Image $Width ([int]($Width*9/16))
-    try { return Resize-ResourceFixture $small 2560 1440 }
-    finally { $small.Dispose() }
-}
-
 if ($Group -in 'All','Rates') {
     $region = [Drawing.Rectangle]::new(1315,615,285,150)
     foreach ($sample in @(

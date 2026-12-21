@@ -13,6 +13,9 @@ $script:NikkeBoxNames = [ordered]@{
     growthSet = '成长套组'
 }
 $script:NikkeTimedBoxes = @('creditBox','battleDataBox','coreDustBox','growthSet')
+$script:NikkeMaterialColors = @{ credit='Gold'; battleData='Blue'; coreDust='Red' }
+$script:NikkeIconProfiles = $null
+$script:NikkeQuantityPattern = '[0-9]{1,15}|[0-9]{1,3}(?:,[0-9]{3}){1,4}'
 $script:NikkeRateDigits = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'resource-digits.json') -Raw -Encoding UTF8 |
     ConvertFrom-Json
 . (Join-Path $PSScriptRoot 'OutpostReview.ps1')
@@ -133,8 +136,62 @@ function Test-NikkeSupplyNumber {
         $last.Left - $before.Right -ge 6 -and $before.Width -ge 16
 }
 
+function Read-NikkeMaterialText {
+    param($Detail)
+    $image = $Detail.Frame.Image
+    $top = $Detail.CloseY + 224
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $values = [Collections.Generic.HashSet[long]]::new()
+    $scales = [Collections.Generic.HashSet[int]]::new()
+    # A readable whole panel can veto a conflicting quantity. It does not
+    # provide extra votes for the independent quantity line.
+    $panel = @(1028,$top,504,88)
+    foreach ($scale in 4,3,5) {
+        $text = Read-NikkeText $image $panel $scale Original
+        if ($text -cmatch '^(?<title>.*?)持有数:?(?<digits>.*)$') {
+            [void]$names.Add($Matches.title)
+            if ($Matches.digits -cmatch "^($script:NikkeQuantityPattern)$") {
+                [void]$values.Add([long]$Matches[1].Replace(',',''))
+            }
+        }
+        else { [void]$names.Add($text) }
+    }
+    $line = Read-NikkeText $image @(1180,$top,200,48) 1 Original
+    if ($line -cmatch '^[\u4e00-\u9fff]{2,}$' -and $names.Contains($line) -and
+        $line -cnotin $script:NikkeMaterialNames.Values) {
+        throw "整块和单行均读到其他物品「$line」。"
+    }
+    [void]$names.Add($line)
+    $name = $null
+    foreach ($title in $names) {
+        if ((Get-NikkeResourceKind $title) -or $title -cmatch '^(芯尘|信用点|战斗数据辑)盒') {
+            throw "材料详情出现消耗品标题「$title」。"
+        }
+        if (-not (Get-NikkeResourceKind $title -Materials)) { continue }
+        if ($name -and $name -cne $title) { throw "物品名称或规格冲突（$name / $title）。" }
+        $name = $title
+    }
+    foreach ($area in @(@(1120,($top + 45),320,43),@(1028,($top + 47),504,41))) {
+        foreach ($scale in 1,2,3,4) {
+            $text = Read-NikkeText $image $area $scale Original
+            if ($text -cnotmatch "^持有数:?($script:NikkeQuantityPattern)$") { continue }
+            [void]$values.Add([long]$Matches[1].Replace(',',''))
+            [void]$scales.Add($scale)
+        }
+        if ($values.Count -gt 1) { throw "持有数读数冲突（$($values -join ' / ')）。" }
+        if ($scales.Count -ge 2) {
+            if ($null -ne $script:NikkeDiagnosticReads) {
+                $script:NikkeDiagnosticReads.Add([ordered]@{ method='material-text'; title=$name; scales=@($scales) })
+            }
+            return [pscustomobject]@{ Name=$name; Quantity=@($values)[0] }
+        }
+    }
+    throw "无法确认物品名称或持有数（$text）。"
+}
+
 function Read-NikkeInventoryDetail {
     param($Detail, [switch]$RequireResource, [switch]$Materials, [string]$ExpectedKind)
+    if ($Materials) { return Read-NikkeMaterialText $Detail }
     $area = @(1028,($Detail.CloseY + 224),504,88)
     $candidate = $null
     $confirmedName = $null
@@ -146,7 +203,7 @@ function Read-NikkeInventoryDetail {
     foreach ($spec in @(@(4,'Original'),@(3,'Original'),@(5,'Original'),@(3,'SoftDark'),@(4,'SoftDark'))) {
         if ($spec[1] -eq 'SoftDark' -and $scales.Count -ge 2 -and $confirmedName) { break }
         $text = Read-NikkeText $Detail.Frame.Image $area $spec[0] $spec[1]
-        if ($text -notmatch '^(?<name>[^:]{2,36}?(?::[^:]{1,4})?)持有数:?(?<quantity>[0-9]{1,15}|[0-9]{1,3}(?:,[0-9]{3}){1,4})$') { continue }
+        if ($text -notmatch "^(?<name>[^:]{2,36}?(?::[^:]{1,4})?)持有数:?(?<quantity>$script:NikkeQuantityPattern)$") { continue }
         $value = [long]($Matches.quantity -replace ',', '')
         $name = $Matches.name -creplace '^30夭(?=成长补给箱$)', '30天'
         $name = $name -creplace $arkSupplyTitlePattern, '方舟官方补给物资I'
@@ -155,12 +212,12 @@ function Read-NikkeInventoryDetail {
         $quantity = $value
         [void]$scales.Add($spec[0])
         $candidate = $name
-        if (Get-NikkeResourceKind $name -Materials:$Materials) {
+        if (Get-NikkeResourceKind $name) {
             if ($confirmedName -and $name -cne $confirmedName) { throw "物品名称或规格冲突（$confirmedName / $name）。" }
             $confirmedName = $name
         }
-        elseif (-not $Materials -and $name -cmatch '^方舟官方补给物资[《》]?$') { $arkSupplyCandidate = $true }
-        elseif (-not $Materials -and $name -clike '成长套组*') { $incompleteGrowthSet = $name }
+        elseif ($name -cmatch '^方舟官方补给物资[《》]?$') { $arkSupplyCandidate = $true }
+        elseif ($name -clike '成长套组*') { $incompleteGrowthSet = $name }
     }
     if ($scales.Count -lt 2) { throw "无法确认物品名称或持有数（$text）。" }
     if ($arkSupplyCandidate -and -not $confirmedName -and $ExpectedKind -in '','arkSupplyI') {
@@ -322,6 +379,7 @@ function Close-NikkeInventoryCard {
 }
 
 function Get-NikkeInventoryProfiles {
+    if ($script:NikkeIconProfiles) { return $script:NikkeIconProfiles }
     $data = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'resource-icons.json') -Raw -Encoding UTF8 |
         ConvertFrom-Json
     $profiles = @{}
@@ -334,7 +392,41 @@ function Get-NikkeInventoryProfiles {
             }
         )
     }
+    $script:NikkeIconProfiles = $profiles
     return $profiles
+}
+
+function Get-NikkeMaterialIconArea {
+    param([int]$CloseY)
+    [Drawing.Rectangle]::new(1214,($CloseY + 67),134,136)
+}
+
+function Get-NikkeMaterialIconMatch {
+    param([byte[]]$Signature)
+    $profiles = Get-NikkeInventoryProfiles
+    $distances = @{}
+    $overlaps = @{}
+    # Compare with boxes too. Multiple profiles of one kind are not competing items.
+    foreach ($profile in $profiles.Materials + $profiles.Consumables) {
+        $kind = $profile.Kind
+        $distance = [NikkeCollector.ResourceVision]::IconDistance($Signature,$profile.Pixels)
+        if (-not $distances.ContainsKey($kind) -or $distance -lt $distances[$kind]) {
+            $distances[$kind] = $distance
+        }
+        if ($script:NikkeMaterialColors.ContainsKey($kind)) {
+            $score = [NikkeCollector.ResourceVision]::MaterialColorOverlap($Signature,$profile.Pixels,$script:NikkeMaterialColors[$kind])
+            $overlaps[$kind] = [Math]::Max($score,[double]$overlaps[$kind])
+        }
+    }
+    $art = @($distances.GetEnumerator() | Sort-Object Value)
+    $color = @($overlaps.GetEnumerator() | Sort-Object Value -Descending)
+    $accepted = $art.Count -ge 2 -and $color.Count -ge 2 -and $art[0].Key -ceq $color[0].Key -and
+        $art[0].Value -lt 0.08 -and $art[1].Value - $art[0].Value -ge 0.04 -and
+        $color[0].Value -ge 0.50 -and $color[0].Value - $color[1].Value -ge 0.25
+    [pscustomobject]@{
+        kind=$art[0].Key; distance=$art[0].Value; nextKind=$art[1].Key; nextDistance=$art[1].Value
+        colorKind=$color[0].Key; overlap=$color[0].Value; nextOverlap=$color[1].Value; accepted=$accepted
+    }
 }
 
 function Find-NikkeInventoryKind {
@@ -435,8 +527,21 @@ function Read-NikkeResourcePageData {
 
 function Read-NikkeInventoryItem {
     param($Detail, $Candidate, [switch]$Materials)
+    if ($Materials) {
+        $area = Get-NikkeMaterialIconArea $Detail.CloseY
+        $popup = Get-NikkeMaterialIconMatch ([NikkeCollector.ResourceVision]::DescribeDetailIcon($Detail.Frame.Image,$area))
+        $list = $Candidate.MaterialIcon
+        if ($null -ne $script:NikkeDiagnosticReads) {
+            $script:NikkeDiagnosticReads.Add([ordered]@{ method='material-icons'; list=$list; popup=$popup })
+        }
+        if (-not $list.accepted -or -not $popup.accepted -or $list.kind -cne $Candidate.Kind -or
+            $popup.kind -cne $list.kind) {
+            throw "无法同时确认材料列表与详情图标的图案和颜色（$($Candidate.Kind) / $($popup.kind)）。"
+        }
+    }
     $record = Read-NikkeInventoryDetail $Detail -RequireResource -Materials:$Materials -ExpectedKind $Candidate.Kind
     $kind = Get-NikkeResourceKind $record.Name -Materials:$Materials
+    if ($Materials -and -not $record.Name) { $kind = $popup.kind }
     $names = if ($Materials) { $script:NikkeMaterialNames } else { $script:NikkeBoxNames }
     if ($Candidate.Kind -and $Candidate.Kind -cne $kind) {
         throw "物品栏图标与详情不符。预期「$($names[$Candidate.Kind])」，实际读到「$($record.Name)」。"
@@ -522,17 +627,45 @@ function Read-NikkeInventoryTab {
                     if (-not $isMaterials -and (-not $kind -or $kind -in $script:NikkeTimedBoxes)) {
                         $hours = Read-NikkeBoxHours $image @(($card.X + 32),($card.Y + 12),63,23) -Optional -KnownBox:([bool]$kind)
                     }
-                    if ($kind -or $hours) { [pscustomobject]@{ Card = $card; Kind = $kind; Hours = $hours } }
+                    if ($kind -or $hours) { [pscustomobject]@{ Card=$card; Kind=$kind; Hours=$hours; MaterialIcon=$null } }
                 }
             )
             foreach ($candidate in $candidates) {
+                if ($isMaterials) {
+                    # A highlight may obscure a list card after the previous popup closes.
+                    # Refresh the list itself before clicking. A new popup can't fix that evidence.
+                    foreach ($attempt in 0,1) {
+                        $signature = [NikkeCollector.ResourceVision]::DescribeIcon($current.Frame.Image,$candidate.Card)
+                        $match = Get-NikkeMaterialIconMatch $signature
+                        if ($match.accepted -and $match.kind -ceq $candidate.Kind) {
+                            $candidate.MaterialIcon = $match
+                            break
+                        }
+                        if ($script:NikkeCaptureDiagnostics) {
+                            Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics '材料列表图标' 'error' $match $candidate.Kind $current.Frame $candidate.Card
+                        }
+                        if ($attempt) { throw [FormatException]::new('重新取帧后仍无法确认材料列表图标及颜色。') }
+                        Start-Sleep -Milliseconds 250
+                        $next = Wait-NikkePage $window $tab $Cancellation -Quick
+                        $previous = $current
+                        $current = $next
+                        try {
+                            if (-not (Test-NikkeResumeFrame $previous $current.Frame)) {
+                                throw [FormatException]::new('复核图标时材料列表已变化。')
+                            }
+                        }
+                        finally { $previous.Frame.Dispose() }
+                    }
+                }
                 if ($script:NikkeCaptureDiagnostics) {
                     $cardRead = [ordered]@{ tab = $tab; kind = $candidate.Kind; hours = $candidate.Hours }
+                    if ($isMaterials) { $cardRead.icon = $candidate.MaterialIcon }
                     Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics '物品候选' 'observed' $cardRead $null $current.Frame $candidate.Card
                 }
                 $detail = Open-NikkeInventoryCard $current $candidate.Card $Cancellation
                 try {
                     $details = @([Drawing.Rectangle]::new(1028,($detail.CloseY + 224),504,88))
+                    if ($isMaterials) { $details += Get-NikkeMaterialIconArea $detail.CloseY }
                     if (-not $isMaterials -and (-not $candidate.Kind -or $candidate.Kind -in $script:NikkeTimedBoxes)) {
                         $details += [Drawing.Rectangle]::new(1263,($detail.CloseY + 83),68,29)
                     }

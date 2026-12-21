@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 
 namespace NikkeCollector
 {
@@ -169,6 +171,57 @@ namespace NikkeCollector
                 samples[samples.Length - 3 + channel] = (byte)(sum / (band.Length / 4));
             }
             return samples;
+        }
+
+        public static byte[] DescribeDetailIcon(Bitmap image, Rectangle area)
+        {
+            if (!new Rectangle(Point.Empty, image.Size).Contains(area))
+                throw new ArgumentOutOfRangeException("area");
+            // Normalize the enlarged card to the same grid as the inventory artwork.
+            using (Bitmap card = new Bitmap(CardSize, CardSize, PixelFormat.Format32bppRgb))
+            using (Bitmap crop = image.Clone(area, image.PixelFormat))
+            using (ImageAttributes attributes = new ImageAttributes())
+            {
+                Rectangle bounds = new Rectangle(0, 0, CardSize, CardSize);
+                using (Graphics graphics = Graphics.FromImage(card))
+                {
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    attributes.SetWrapMode(WrapMode.TileFlipXY);
+                    graphics.DrawImage(crop, bounds, 0, 0, crop.Width, crop.Height, GraphicsUnit.Pixel, attributes);
+                }
+                return DescribeIcon(card, bounds);
+            }
+        }
+
+        private static bool HasMaterialColor(byte[] icon, int i, ResourceInk ink)
+        {
+            int b = icon[i], g = icon[i + 1], r = icon[i + 2];
+            switch (ink)
+            {
+                case ResourceInk.Red: return r > 120 && r - g >= 55 && r - b >= 45;
+                case ResourceInk.Blue: return b > 120 && b - r >= 45 && g - r >= 25;
+                case ResourceInk.Gold: return r > 130 && r - b >= 45 && g - b >= 20 && r - g < 55;
+                default: throw new ArgumentOutOfRangeException("ink");
+            }
+        }
+
+        public static double MaterialColorOverlap(byte[] icon, byte[] reference, ResourceInk ink)
+        {
+            // Intersection over union of the colored cells, excluding the rarity band.
+            // Boxes can have the same amount of red as core dust in different locations.
+            const int artwork = 12 * 8 * 3;
+            if (icon.Length != artwork + 3 || reference.Length != artwork + 3)
+                throw new ArgumentException("Invalid inventory icon descriptor.");
+            int intersection = 0, union = 0;
+            for (int i = 0; i < artwork; i += 3)
+            {
+                bool actual = HasMaterialColor(icon, i, ink);
+                bool expected = HasMaterialColor(reference, i, ink);
+                if (actual || expected) union++;
+                if (actual && expected) intersection++;
+            }
+            return union == 0 ? 0 : intersection / (double)union;
         }
 
         public static double IconDistance(byte[] first, byte[] second)

@@ -22,6 +22,11 @@ function Start-Sleep {}
 function Assert-NikkeRunning { param($Cancellation) $Cancellation.ThrowIfCancellationRequested() }
 function Get-NikkeCaptureFrame {
     if ($script:sourceImage -and $Expected -eq 'Materials') {
+        if ($script:refreshList) {
+            $script:refreshList = $false
+            $script:refreshed++
+            return (New-GridFixture $script:scrollOffset).Frame
+        }
         if ($script:views -gt 6) { throw '没有正常结束物品栏遍历。' }
         $script:scrollOffset = [Math]::Min(240,($step * $script:views))
         $script:views++
@@ -36,6 +41,7 @@ function New-DetailFixture {
 }
 function Open-NikkeInventoryCard {
     param($Page,$Card)
+    if ($script:refreshList) { throw '列表证据不明确时提前点击卡片。' }
     $which = [int](($Card.X - 132) / 129)
     New-DetailFixture "item-m$which"
 }
@@ -134,17 +140,67 @@ function New-GridFixture {
 }
 $sourceImage = [Drawing.Bitmap]::new((Join-Path $FrameDirectory 'live-materials.png'))
 try {
+    $measureIcon = (Get-Command Get-NikkeMaterialIconMatch).ScriptBlock
+    function Get-NikkeMaterialIconMatch($Signature) {
+        $match = & $measureIcon $Signature
+        if ($script:obstructed -gt 0) {
+            $script:obstructed--
+            $match.accepted = $false
+            $script:refreshList = $true
+        }
+        return $match
+    }
+    $script:obstructed = 1
+    $script:refreshed = 0
     foreach ($step in 62,63,80,120) {
         $script:views = 0
         $lastRow = 0
         $start = New-GridFixture 0
+        if ($step -eq 62) {
+            $script:NikkeCaptureDiagnostics = @{
+                Directory = Join-Path $PSScriptRoot ('frames\material-read-' + [guid]::NewGuid().ToString('N'))
+                Subject = '材料'
+            }
+        }
         try { $items = Read-NikkeInventoryTab $start $fixtureProfiles.Materials $token }
-        finally { $start.Frame.Dispose() }
+        finally {
+            $start.Frame.Dispose()
+            $state = $script:NikkeCaptureDiagnostics
+            Complete-NikkeDiagnosticScope $state
+            $script:NikkeCaptureDiagnostics = $null
+        }
+        if ($state) {
+            $lines = Get-Content -LiteralPath $state.ObservationPath -Encoding UTF8 | ForEach-Object { ConvertFrom-Json -InputObject $_ }
+            $records = @($lines | Where-Object field -eq '物品名称、数量与规格')
+            if ($records.Count -ne 3) { throw '缺少三种材料的详情记录。' }
+            foreach ($row in $records) {
+                $icon = $row.read | Where-Object method -eq 'material-icons'
+                $text = $row.read | Where-Object method -eq 'material-text'
+                $picture = $row.images[1]
+                if ($row.status -cne 'read' -or -not $icon.list.accepted -or -not $icon.popup.accepted -or
+                    $row.value.kind -cne $icon.list.kind -or $row.value.kind -cne $icon.popup.colorKind -or
+                    $text.scales.Count -lt 2 -or $picture.area[0] -ne 1214 -or
+                    $picture.area[1] -ne ($row.images[0].area[1] - 157) -or $picture.area[2] -ne 134 -or
+                    $picture.area[3] -ne 136 -or -not (Test-Path -LiteralPath (Join-Path $state.ImageDirectory (Split-Path -Leaf $picture.file)))) {
+                    throw '材料图标、颜色依据、独立数量复核记录或诊断裁图不完整。'
+                }
+            }
+        }
         if ($items.Count -ne 3 -or $items['credit/'].quantity -ne 10283458 -or
             $items['battleData/'].quantity -ne 42633823 -or $items['coreDust/'].quantity -ne 6622) {
             throw "滚动 $step 像素时漏读末行材料。"
         }
     }
+    if ($script:refreshed -ne 1) { throw '首次遮挡时未重新取材料列表帧。' }
+    $script:obstructed = 2
+    $script:views = 0
+    $start = New-GridFixture 0
+    try {
+        $null = Read-NikkeInventoryTab $start $fixtureProfiles.Materials $token
+        throw '连续两次材料图标不明确时未拦截。'
+    }
+    catch { if ($_.Exception.Message -notmatch '仍无法确认材料列表图标') { throw } }
+    finally { $start.Frame.Dispose(); $script:refreshList = $false }
     $step = 120
     $lastRow = 2
     $script:views = 0
@@ -156,24 +212,34 @@ try {
 finally { $sourceImage.Dispose() }
 & {
     $mock = @{ Calls=0; Samples=@() }
+    $data = New-DetailFixture 'item-m1'
+    $reference = $fixtureProfiles.Materials | Where-Object Kind -CEQ 'battleData'
+    $candidate = @{ Kind='battleData'; MaterialIcon=(Get-NikkeMaterialIconMatch $reference.Pixels) }
     function Read-NikkeText($Image,$Area,$Scale,$Ink) {
+        if ($Area[0] -eq 1180) { return '战斗数据辑' }
         $i = $mock.Calls++
         if ($mock.SingleScale -and $Scale -ne 4) { return '' }
-        return $mock.Samples[[Math]::Min($i,$mock.Samples.Count-1)]
+        $line = $mock.Samples[[Math]::Min($i,$mock.Samples.Count-1)]
+        if ($Area[3] -eq 88) { return "战斗数据辑$line" }
+        return $line
     }
     function Read-Quantity([string[]]$Numbers) {
         $mock.Calls=0
-        $mock.Samples=@($Numbers | ForEach-Object { "战斗数据辑持有数:$_" })
-        (Read-NikkeInventoryItem @{Frame=@{};CloseY=360} @{Kind='battleData'} -Materials).quantity
+        $mock.Samples=@($Numbers | ForEach-Object { "持有数:$_" })
+        (Read-NikkeInventoryItem $data $candidate -Materials).quantity
     }
-    if ((Read-Quantity '42,633,82','42,633,823','42633823') -ne 42633823 -or $mock.Calls -lt 3) {
-        throw '未跳过残缺分组并跨尺度确认数量。'
+    try {
+        if ((Read-Quantity '42,633,82','42,633,823','42633823') -ne 42633823 -or $mock.Calls -lt 5) {
+            throw '未跳过残缺分组并跨尺度确认数量。'
+        }
+        foreach ($case in @(@('42,633,82'),@('42,,633'),@('42,633,'),@(',42'),@('42,633','42,634'),
+            @('42,633','42,633','42,633','42634'),@('1'))) {
+            $mock.SingleScale = $case[0] -eq '1'
+            try { $null=Read-Quantity $case; throw "误接受了持有数 $case。" }
+            catch { if ($_.Exception.Message -notmatch '无法确认物品名称或持有数|持有数读数冲突') { throw } }
+        }
     }
-    foreach ($case in @(@('42,633,82'),@('42,,633'),@('42,633,'),@(',42'),@('42,633','42,634'),@('1'))) {
-        $mock.SingleScale = $case[0] -eq '1'
-        try { $null=Read-Quantity $case; throw "误接受了持有数 $case。" }
-        catch { if ($_.Exception.Message -notmatch '无法确认物品名称或持有数|持有数读数冲突') { throw } }
-    }
+    finally { $data.Frame.Dispose() }
 }
 & {
     $source = [Drawing.Bitmap]::new((Join-Path $FrameDirectory 'live-materials.png'))

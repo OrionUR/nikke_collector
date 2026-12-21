@@ -21,6 +21,13 @@
     }
 }
 
+function Get-FixtureView($Image,$Width) {
+    if ($Width -eq 2560) { return $Image.Clone() }
+    $small = Resize-ResourceFixture $Image $Width ([int]($Width*9/16))
+    try { return Resize-ResourceFixture $small 2560 1440 }
+    finally { $small.Dispose() }
+}
+
 function Resize-FixturePanel([Drawing.Bitmap]$Image, $Width, $View) {
     if ($Width -eq 2560) { return $Image.Clone() }
     $w=[int]($View.Width*$Width/2560)
