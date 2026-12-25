@@ -84,6 +84,18 @@ function Start-Process {
         throw '误清理了含额外文件的暂存目录。'
     }
     [IO.File]::Delete($extra)
+    $backup = Join-Path $testStage 'backup\src\data-code'
+    foreach ($file in Get-ChildItem -LiteralPath $backup -File -Filter 'dictionary-v*.json') {
+        if (Test-Path -LiteralPath (Join-Path $testTarget "src\data-code\$($file.Name)")) { continue }
+        $bytes = [IO.File]::ReadAllBytes($file.FullName)
+        try {
+            [IO.File]::AppendAllText($file.FullName,' ')
+            if (Get-NikkeInstalledStage $testStage $testTarget $newVersion $script:cleanupPlan.Moved) {
+                throw '已改动的旧字典不应进入清理计划。'
+            }
+        }
+        finally { [IO.File]::WriteAllBytes($file.FullName,$bytes) }
+    }
     $probe.Restart = $panel.Phase.Text -eq '正在重启采集器' -and $installWindow.IsVisible
     $installWindow.Close()
     $probe.Locked = $installWindow.IsVisible

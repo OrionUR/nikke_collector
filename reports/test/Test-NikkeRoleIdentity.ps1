@@ -15,8 +15,8 @@ $pairs = @(foreach ($short in $script:NikkeSharedShortNames | Sort-Object) {
         }
     }
 })
-if ($pairs.Count -lt 33) { throw "同名前缀测试只覆盖 $($pairs.Count) 对。" }
-foreach ($newName in '梅登：冰玫瑰','吉萝婷：寒冬杀手') {
+if ($pairs.Count -lt 34) { throw "同名前缀测试只覆盖 $($pairs.Count) 对。" }
+foreach ($newName in '梅登：冰玫瑰','吉萝婷：寒冬杀手','白雪公主：重型武装') {
     $key = Get-NikkeNameKey $newName
     if ($key -cnotin $pairs.Variant -or $script:NikkeIdentityRoster[$key].official_name -cne $newName) {
         throw "缺少 $newName 的同名识别资料。"
@@ -192,6 +192,20 @@ foreach ($pair in $pairs) {
         FullName = '通过'; SharedPrefix = '拒绝'; OtherFirst = '通过'; OnlyOther = '跳过' }
 }
 
+foreach ($name in '索拉','阿尔卡娜','蕾贝儿') {
+    Assert-FixtureName (New-FixturePage Equipment $name @($name)) $name $name
+    Assert-FixtureName (New-FixturePage Equipment $name @($name)) $name '' -Sequential
+}
+$snow = '白雪公主:重型武装'
+if (@(Get-NikkeIdentityPeers '白雪公主' @('白雪公主')).Count -ne 3) { throw '白雪公主候选未覆盖三个版本。' }
+Assert-FixtureName (New-FixturePage Equipment $snow @('白雪公主') -IncludeVisual) '白雪公主：重型武装' '白雪公主：纯真年代'
+Assert-FixtureName (New-FixturePage Equipment '白雪公主:纯真年代' @('白雪公主') -IncludeVisual) '白雪公主：纯真年代' '白雪公主：重型武装'
+$conflict = New-FixturePage Equipment $snow @('白雪公主') -IncludeVisual
+$conflict.Frame.Image.Tag.Weapon = '步枪'
+Assert-FixtureName $conflict '' '白雪公主：重型武装'
+$ambiguous = New-FixturePage Equipment '白雪公主' @('白雪公主') -IncludeVisual
+$ambiguous.Frame.Image.Tag.Squad = $null
+Assert-FixtureName $ambiguous '' '白雪公主'
 $rapi = Get-NikkeNameKey '拉毗：小红帽'
 Assert-FixtureName (New-FixturePage 'Equipment' $rapi @('小红帽') -IncludeVisual) '拉毗：小红帽' '小红帽'
 Assert-FixtureName (New-FixturePage 'Equipment' '小红帽' @('小红','红帽') -IncludeVisual) '小红帽' ''

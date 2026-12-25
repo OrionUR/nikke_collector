@@ -1,10 +1,14 @@
 {
-  "dictionaryVersion": 2,
+  "dictionaryVersion": 3,
   "sources": {
     "catalogCommit": "ad0e371d875644abbf1afa0010857c0c33303690",
     "additionalRecords": {
       "33b1eefb-251e-4389-9f70-a861c7a1ca4b": "958e78174cf9a494dc5b262071913fa6f08ea4a4",
-      "8e0131fa-3136-47fa-8c6e-3b052e70becc": "0a7c851992471c7c9c55b77f225f61d565fe3771"
+      "8e0131fa-3136-47fa-8c6e-3b052e70becc": "0a7c851992471c7c9c55b77f225f61d565fe3771",
+      "9fc5b135-d5af-4e5d-9aea-801f8398207b": "5600c254e474b7536e128c44429b7ac8bd2cb8f8",
+      "bf92175a-a462-4104-87a2-583b123587cd": "36d4559bd680395a693060168e771f9256f53fee",
+      "f921a645-690c-4a0f-a433-3c5bfb638f86": "4dfd1d4041be7af039cda93115f064a949921d8c",
+      "f99c04b4-cb56-4675-95ed-59ff3246dd44": "0651b0eace8f8a0eefc16733678979871e9a3d68"
     }
   },
   "characters": {
@@ -171,7 +175,11 @@
     "161": "fd1f482b-3f26-40a2-8760-1de9d0c90f27",
     "162": "fe05a228-9581-4d30-b5fc-4217355713f4",
     "163": "33b1eefb-251e-4389-9f70-a861c7a1ca4b",
-    "164": "8e0131fa-3136-47fa-8c6e-3b052e70becc"
+    "164": "8e0131fa-3136-47fa-8c6e-3b052e70becc",
+    "165": "9fc5b135-d5af-4e5d-9aea-801f8398207b",
+    "166": "bf92175a-a462-4104-87a2-583b123587cd",
+    "167": "f921a645-690c-4a0f-a433-3c5bfb638f86",
+    "168": "f99c04b4-cb56-4675-95ed-59ff3246dd44"
   },
   "affixTypes": [
     {

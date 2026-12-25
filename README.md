@@ -12,6 +12,8 @@ v0.3.2 至 v0.5.4 请在采集器内点击更新按钮完成本次升级。v0.3.
 
 ## Windows 打包与发布
 
+v0.5.10 起，采集器只随包提供最新角色字典。v0.5.10 的所有角色码使用字典 v3，robot 侧应同步加载该版本。独立资源码继续使用资源字典 v1。详见 [v0.5.10 数据码对接说明](reports/NIKKE-v0.5.10-数据码对接.md)。
+
 在仓库根目录使用 Windows PowerShell 5.1。当前检出应与本地发布标签一致，人物资料取自 Gitee 的 `catalog-data` 分支。Git 推送使用本机 Git 凭据。发布 API 读取 Windows Git 凭据管理器，或使用 Gitee 的 `GITEE_TOKEN` 和 GitHub 的 `GH_TOKEN` 或 `GITHUB_TOKEN`。
 
 ```powershell

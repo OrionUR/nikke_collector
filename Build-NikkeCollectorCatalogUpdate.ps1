@@ -10,12 +10,15 @@ $snapshot = New-NikkeCatalogBundle $CatalogDirectory $CatalogRevision
 $folder = Join-Path $PSScriptRoot 'src\data-code'
 $manifestPath = Join-Path $folder 'manifest.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$oldDictionary = Get-Content -LiteralPath (Join-Path $folder "dictionary-v$($manifest.latestDictionaryVersion).json") -Raw -Encoding UTF8 |
+$versionNumber = [int]$manifest.latestDictionaryVersion
+$oldPath = Join-Path $folder "dictionary-v$versionNumber.json"
+$oldDictionary = Get-Content -LiteralPath $oldPath -Raw -Encoding UTF8 |
     ConvertFrom-Json
+if ($versionNumber -lt 1 -or $oldDictionary.dictionaryVersion -ne $versionNumber) { throw '角色字典与清单版本不一致。' }
 $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $mapping = [ordered]@{}
 foreach ($entry in $oldDictionary.characters.PSObject.Properties) {
-    [void]$ids.Add([string]$entry.Value)
+    if (-not $ids.Add([string]$entry.Value)) { throw "角色字典包含重复 UUID。$($entry.Value)" }
     $mapping[[string]$entry.Name] = $entry.Value
 }
 $newIds = @($snapshot.characters.id | Where-Object { -not $ids.Contains($_) })
@@ -24,21 +27,32 @@ if ($newIds.Count) {
     $nextCode = [int]($mapping.Keys | ForEach-Object { [int]$_ } | Measure-Object -Maximum).Maximum
     foreach ($id in $newIds) {
         $nextCode++
-        if ($nextCode -gt 65535) { throw '角色编号超出协议 v1 的范围。' }
+        if (-not $ids.Add($id)) { throw "多次分配角色编号。$id" }
+        if ($nextCode -gt 65535) { throw '角色编号超出协议范围。' }
         $mapping[[string]$nextCode] = $id
     }
-    $nextDictionary = [int]$manifest.latestDictionaryVersion + 1
-    if ($nextDictionary -gt 65535) { throw '字典版本超出协议 v1 的范围。' }
+    $nextDictionary = $versionNumber + 1
+    if ($nextDictionary -gt 65535) { throw '字典版本超出协议范围。' }
+    $sources = [ordered]@{ catalogCommit = $CatalogRevision }
+    if ($oldDictionary.sources.additionalRecords) {
+        $sources.additionalRecords = $oldDictionary.sources.additionalRecords
+    }
     $dictionary = [ordered]@{
         dictionaryVersion = $nextDictionary
-        sources = [ordered]@{ catalogCommit = $CatalogRevision }
+        sources = $sources
         characters = $mapping
         affixTypes = $oldDictionary.affixTypes
     }
     [IO.File]::WriteAllText((Join-Path $folder "dictionary-v$nextDictionary.json"),
         ((ConvertTo-Json -InputObject $dictionary -Depth 8) + [Environment]::NewLine), $utf8)
+    # The installer needs only the original file hash to safely clean up a retired dictionary.
+    $checksums = Join-Path $PSScriptRoot 'src\retired-dictionaries.sha256'
+    $checksum = (Get-FileHash -LiteralPath $oldPath -Algorithm SHA256).Hash + '  ' + [IO.Path]::GetFileName($oldPath)
+    $lines = [IO.File]::ReadAllLines($checksums)
+    if ($lines -cnotcontains $checksum) { [IO.File]::WriteAllLines($checksums, ($lines + $checksum), $utf8) }
     $manifest.latestDictionaryVersion = $nextDictionary
     [IO.File]::WriteAllText($manifestPath, ((ConvertTo-Json -InputObject $manifest) + [Environment]::NewLine), $utf8)
+    Remove-Item -LiteralPath $oldPath
 }
 
 $programPath = Join-Path $PSScriptRoot 'src\Program.cs'

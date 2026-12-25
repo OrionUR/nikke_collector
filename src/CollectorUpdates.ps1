@@ -313,8 +313,17 @@ function Get-NikkeInstalledStage {
                 $entry = $old.Split('\')[0]
                 if ($entry -cnotin $Moved -or $entry -cnotin $script:NikkeInstallEntries) { return }
                 $current = Join-Path $program $old
-                if ($directory -ne [IO.Directory]::Exists($current) -or
-                    (-not $directory -and -not [IO.File]::Exists($current))) { return }
+                if ($directory -ne [IO.Directory]::Exists($current)) { return }
+                if (-not $directory -and -not [IO.File]::Exists($current)) {
+                    # New packages omit retired role dictionaries. Only remove exact original files.
+                    if ($old -cnotmatch '^src\\data-code\\dictionary-v[1-9][0-9]*\.json$') { return }
+                    $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+                    $checksums = Join-Path $program 'src\retired-dictionaries.sha256'
+                    if (-not [IO.File]::Exists($checksums) -or
+                        [IO.File]::ReadAllLines($checksums) -cnotcontains "$hash  $([IO.Path]::GetFileName($old))") { return }
+                    $manifest[$path] = $hash
+                    continue
+                }
             }
             elseif ($relative -cnotin $allowed -or
                 $directory -ne ($relative -cin 'backup','package','installer','installer\src')) { return }

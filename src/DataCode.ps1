@@ -7,6 +7,7 @@
     }
     $dictionary = Get-Content -LiteralPath (Join-Path $directory "dictionary-v$($manifest.latestDictionaryVersion).json") -Raw -Encoding UTF8 |
         ConvertFrom-Json
+    if ($dictionary.dictionaryVersion -ne $manifest.latestDictionaryVersion) { throw '角色字典与清单版本不一致。' }
     $roles = @{}
     if ($Catalog) {
         $numbers = @{}

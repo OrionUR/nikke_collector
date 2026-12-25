@@ -2059,6 +2059,23 @@
       "is_overspec": 0
     },
     {
+      "id": "9fc5b135-d5af-4e5d-9aea-801f8398207b",
+      "official_name": "索拉",
+      "aliases": [],
+      "rarity": "SSR",
+      "element": "风压",
+      "secondary_element": null,
+      "profession": "辅助型",
+      "manufacturer": "极乐净土",
+      "weapon": "发射器",
+      "stage": "一阶",
+      "created_at": "2026-12-24T09:22:06.745715Z",
+      "updated_at": "2026-12-24T09:22:06.745715Z",
+      "has_favorite_item": 0,
+      "is_limited": 0,
+      "is_overspec": 0
+    },
+    {
       "id": "a00d621e-3af4-4163-9b6e-b76b152986cb",
       "official_name": "莫莉",
       "aliases": [],
@@ -2334,6 +2351,25 @@
       "stage": "三阶",
       "created_at": "2026-10-06T06:45:26.599398Z",
       "updated_at": "2026-10-08T05:26:34.595989Z",
+      "has_favorite_item": 0,
+      "is_limited": 0,
+      "is_overspec": 0
+    },
+    {
+      "id": "bf92175a-a462-4104-87a2-583b123587cd",
+      "official_name": "阿尔卡娜",
+      "aliases": [
+        "阿卡"
+      ],
+      "rarity": "SSR",
+      "element": "电击",
+      "secondary_element": null,
+      "profession": "辅助型",
+      "manufacturer": "极乐净土",
+      "weapon": "发射器",
+      "stage": "二阶",
+      "created_at": "2026-12-24T09:22:57.140420Z",
+      "updated_at": "2026-12-24T09:22:57.140420Z",
       "has_favorite_item": 0,
       "is_limited": 0,
       "is_overspec": 0
@@ -2865,6 +2901,42 @@
       "stage": "一阶",
       "created_at": "2026-10-06T05:52:59.799051Z",
       "updated_at": "2026-10-08T05:47:55.087188Z",
+      "has_favorite_item": 0,
+      "is_limited": 0,
+      "is_overspec": 0
+    },
+    {
+      "id": "f921a645-690c-4a0f-a433-3c5bfb638f86",
+      "official_name": "蕾贝儿",
+      "aliases": [],
+      "rarity": "SSR",
+      "element": "铁甲",
+      "secondary_element": null,
+      "profession": "防御型",
+      "manufacturer": "极乐净土",
+      "weapon": "步枪",
+      "stage": "一阶",
+      "created_at": "2026-12-24T09:23:38.023366Z",
+      "updated_at": "2026-12-24T09:23:38.023366Z",
+      "has_favorite_item": 0,
+      "is_limited": 0,
+      "is_overspec": 0
+    },
+    {
+      "id": "f99c04b4-cb56-4675-95ed-59ff3246dd44",
+      "official_name": "白雪公主：重型武装",
+      "aliases": [
+        "重白"
+      ],
+      "rarity": "SSR",
+      "element": "水冷",
+      "secondary_element": null,
+      "profession": "火力型",
+      "manufacturer": "朝圣者",
+      "weapon": "狙击步枪",
+      "stage": "三阶",
+      "created_at": "2026-12-24T09:24:22.502401Z",
+      "updated_at": "2026-12-24T09:24:22.502401Z",
       "has_favorite_item": 0,
       "is_limited": 0,
       "is_overspec": 0

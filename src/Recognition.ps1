@@ -23,10 +23,10 @@ $script:NikkeIdentityRoster = @{}
 foreach ($person in $catalog.characters) {
     $script:NikkeIdentityRoster[(Get-NikkeNameKey $person.official_name)] = $person
 }
-$script:KnownNames = if ($bundled) {
-    $catalog.characters.official_name
-} else {
-    (Read-NikkeCatalogData (Join-Path $PSScriptRoot 'character-names-cn.json')).names
+$script:KnownNames = @($catalog.characters.official_name)
+if (-not $bundled) {
+    $extra = (Read-NikkeCatalogData (Join-Path $PSScriptRoot 'character-names-cn.json')).names
+    $script:KnownNames += @($extra | Where-Object { $_ -cnotin $script:KnownNames })
 }
 . (Join-Path $PSScriptRoot 'RoleIdentity.ps1')
 

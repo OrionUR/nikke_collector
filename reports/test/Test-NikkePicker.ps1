@@ -1,8 +1,8 @@
 ﻿[CmdletBinding()]
-param([string]$AvatarDirectory, [string]$FrameDirectory)
+param([string]$AvatarDirectory, [string]$FrameDirectory, [string]$PackageRoot)
 
 $ErrorActionPreference = 'Stop'
-$project = Split-Path (Split-Path $PSScriptRoot)
+$project = if ($PackageRoot) { $PackageRoot } else { Split-Path (Split-Path $PSScriptRoot) }
 Add-Type -AssemblyName PresentationFramework
 Add-Type -Path (Join-Path $project 'src\CatalogEntry.cs')
 . (Join-Path $project 'src\Catalog.ps1')
@@ -46,7 +46,8 @@ function Save-Frame {
     finally { $output.Dispose() }
 }
 
-$catalog = Read-NikkeCatalogData (Join-Path $project 'src\roster-cn.json')
+$file = if ($PackageRoot) { 'src\roster-bundle.json' } else { 'src\roster-cn.json' }
+$catalog = Read-NikkeCatalogData (Join-Path $project $file)
 if ($AvatarDirectory) {
     foreach ($person in $catalog.characters) {
         $path = Join-Path $AvatarDirectory ($person.id + '.json')
@@ -58,10 +59,10 @@ if ($AvatarDirectory) {
 }
 if ($FrameDirectory) { [void][IO.Directory]::CreateDirectory($FrameDirectory) }
 $rows = @(ConvertTo-NikkeCatalogRows $catalog)
-$firstNames = @('吉萝婷：寒冬杀手', '梅登：冰玫瑰', '白鹤', '米尔克：花漾兔女郎', '爱德：特工兔女郎')
+$firstNames = @('白雪公主：重型武装', '蕾贝儿', '阿尔卡娜', '索拉', '吉萝婷：寒冬杀手')
 Assert-NikkePicker (($rows[0..4].Name -join '|') -ceq ($firstNames -join '|')) '内置名单未按录入时间排列。'
-Assert-NikkePicker ($rows[140].Name -ceq '胡桃' -and $rows[155].Name -ceq '产品12') '稀有度分组或组内顺序错误。'
-Assert-NikkePicker ($rows[1].SearchText.Contains('冰梅') -and $rows[0].AvatarPngBase64 -and $rows[1].AvatarPngBase64) '新增角色的头像或别名未加载。'
+Assert-NikkePicker ($rows.Count -eq 168 -and $rows[144].Name -ceq '胡桃' -and $rows[159].Name -ceq '产品12') '稀有度分组或组内顺序错误。'
+Assert-NikkePicker ($rows[5].SearchText.Contains('冰梅') -and -not @($rows[0..5] | Where-Object { -not $_.AvatarPngBase64 }).Count) '新增角色的头像或别名未加载。'
 $orderingCases = [pscustomobject]@{ characters = @(
     [pscustomobject]@{ official_name = '缺时间甲'; rarity = 'SSR' }
     [pscustomobject]@{ official_name = '普通角色'; rarity = 'R'; created_at = '2026-12-01T00:00:00Z' }
@@ -77,7 +78,7 @@ Assert-NikkePicker ($orderedNames -ceq '晚录入|同刻甲|同刻乙|先录入|
 $portraitCount = 0
 $initial = @('灰姑娘', '白鹤', '爱丽丝', '红莲：暗影')
 foreach ($row in $rows) { $row.Selected = $row.Name -in $initial }
-$selectionPath = Join-Path $project ('reports\temp\picker-selection-{0}.txt' -f [Guid]::NewGuid())
+$selectionPath = Join-Path $PSScriptRoot ('frames\picker-selection-{0}.txt' -f [Guid]::NewGuid())
 $main = Read-NikkeWindow (Join-Path $project 'src\NikkeCollector.xaml')
 $main.WindowStartupLocation = 'Manual'
 $main.Left = -4000
@@ -88,6 +89,12 @@ $main.FindName('ConfirmedPortraits').ItemsSource = @($rows.Where({ $_.Selected }
 $main.FindName('StartButton').IsEnabled = $true
 
 try {
+    $newRows = @(ConvertTo-NikkeCatalogRows $catalog)
+    foreach ($row in $newRows[0..3]) { $row.Selected = $true }
+    Save-NikkeSelection $selectionPath (Get-NikkeSelectionKeys $newRows)
+    $restored = @(ConvertTo-NikkeCatalogRows $catalog)
+    Set-NikkeCatalogSelection $restored (Read-NikkeSavedSelection $selectionPath)
+    Assert-NikkePicker (($restored.Where({ $_.Selected }).Name -join '|') -ceq ($firstNames[0..3] -join '|')) '新增角色选择恢复错误。'
     Save-NikkeSelection $selectionPath (Get-NikkeSelectionKeys $rows)
     $reopened = @(ConvertTo-NikkeCatalogRows $catalog)
     Set-NikkeCatalogSelection $reopened (Read-NikkeSavedSelection $selectionPath)
@@ -151,6 +158,14 @@ try {
     $tile.SetCurrentValue([Windows.Controls.Primitives.ToggleButton]::IsCheckedProperty, $false)
     Assert-NikkePicker ($view.SelectedItems.Count -eq 4) '再次点击头像没有移除选择。'
 
+    foreach ($lookup in @(@('重白',0),@('蕾贝儿',1),@('阿卡',2),@('索拉',3))) {
+        $view.CatalogQuery.Text = $lookup[0]
+        Update-Layout $view.Window
+        Assert-NikkePicker ($view.CatalogCards.Items.Count -eq 1 -and $view.CatalogCards.Items[0].Name -ceq $firstNames[$lookup[1]]) "检索 $($lookup[0]) 错误。"
+    }
+    $view.CatalogQuery.Text = '白雪公主'
+    Update-Layout $view.Window
+    Assert-NikkePicker ($view.CatalogCards.Items.Count -eq 3) '白雪公主三个版本未同时列出。'
     $view.CatalogQuery.Text = '白鹤'
     $view.ElementFilter.SelectedValue = '水冷'
     $view.ManufacturerFilter.SelectedValue = '米西利斯'
@@ -168,7 +183,7 @@ try {
     Assert-NikkePicker ($view.CatalogCards.Items.Count -eq $rows.Count -and -not $view.CatalogQuery.Text -and
         $view.SelectedItems.Count -eq $initial.Count) '清除没有复位关键词和全部筛选，或影响了勾选。'
 
-    if ($AvatarDirectory) {
+    if ($AvatarDirectory -or $PackageRoot) {
         $portraitCount = @($view.Cards.Where({ $null -ne $_.Avatar })).Count
         Assert-NikkePicker ($portraitCount -eq $rows.Count) '存在无法显示的目录头像。'
     }
