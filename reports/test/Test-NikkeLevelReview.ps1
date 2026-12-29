@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$Frames)
+param([string]$Frames,[switch]$FixturesOnly)
 $ErrorActionPreference = 'Stop'
 if (-not $Frames) { $Frames = Join-Path $PSScriptRoot 'frames' }
 $project = Split-Path (Split-Path $PSScriptRoot)
@@ -82,8 +82,12 @@ function Paint-Digit($Image,[string]$Digit,$X,$Y,$Size,$White=255) {
 }
 
 function Set-TestTitle($Image,[string]$Level) {
-    Paint-Box $Image ([Drawing.Color]::DodgerBlue) 1043 215 101 45
-    foreach ($i in 0..2) { Paint-Digit $Image $Level[$i] (1047+28*$i) 226 24 }
+    Paint-Box $Image ([Drawing.Color]::DodgerBlue) 1043 215 132 45
+    $x = 1047
+    foreach ($digit in $Level.ToCharArray()) {
+        Paint-Digit $Image $digit $x 226 24
+        if ($digit -eq '1') { $x += 12 } else { $x += 28 }
+    }
 }
 
 function Set-TestNumber($Image,$Field,[string]$Digits) {
@@ -132,12 +136,12 @@ function Test-RateReview {
     $im = [Drawing.Bitmap]::new((Join-Path $Frames 'v019-resources\live-outpost.png'))
     $table = $script:NikkeOutpostTable
     try {
-        Assert-Reading @($table.levels.PSObject.Properties.Name) '536/554/571' '已核实等级'
-        $unverified = [ordered]@{}
+        Assert-Reading $table.cnVerifiedFull '536/554/571/588/589' '随包实测等级'
+        $verified = [ordered]@{}
         $rates = Read-NikkeOutpostRates $im
-        Confirm-NikkeOutpostRates $im $rates $unverified
-        Assert-Reading $unverified.levels '589/589' '防御等级'
-        Assert-Reading $unverified.reason 'unverified-level' '未启用的等级'
+        Confirm-NikkeOutpostRates $im $rates $verified
+        Assert-Reading $verified.levels '589/589' '防御等级'
+        Assert-Reading $verified.reason 'matched' '历史截图已核对'
         Assert-Reading $rates.Values '1081/10963/107' '原图'
         if ((Import-NikkeOutpostTable $PSCommandPath) -or (Import-NikkeOutpostTable '')) { throw '错误表格被接受。' }
         $script:NikkeOutpostTable = $null
@@ -369,5 +373,7 @@ function Test-SkillReview {
     '技能定位、笔画、两位数、低亮度、亮斑与冲突拒读通过。'
 }
 
-Test-RateReview
-Test-SkillReview
+if (-not $FixturesOnly) {
+    Test-RateReview
+    Test-SkillReview
+}

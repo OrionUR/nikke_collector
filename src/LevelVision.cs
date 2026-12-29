@@ -42,8 +42,6 @@ namespace NikkeCollector
         public static int OutpostLevel(Bitmap image, int threshold)
         {
             // The blue title carries an LV. prefix. The right-hand REWARD LV. is unrelated.
-            Color blue = image.GetPixel(1135, 230);
-            if (blue.B < 150 || blue.B - blue.R < 80) return 0;
             Glyph[] prefix = Glyphs.Segment(image, new Rectangle(978, 215, 65, 45), GlyphInk.White, threshold);
             if (prefix.Length < 2 || prefix.Length > 3) return 0;
             Rectangle first = prefix[0].Bounds, dot = prefix[prefix.Length - 1].Bounds;
@@ -51,8 +49,10 @@ namespace NikkeCollector
             if (Math.Abs(first.Left - 989) > 3 || Math.Abs(first.Top - 225) > 3 || first.Height < 22 ||
                 Math.Abs(letters.Right - 1033) > 4 || letters.Height < 22 || dot.Width > 7 || dot.Height > 7 ||
                 Math.Abs(dot.Left - 1036) > 3 || Math.Abs(dot.Top - 247) > 3) return 0;
-            Glyph[] digits = Glyphs.Segment(image, new Rectangle(1043, 215, 101, 45), GlyphInk.White, threshold);
-            if (digits.Length != 3 || Math.Abs(digits[0].Bounds.Left - 1047) > 3) return 0;
+            Glyph[] digits = Glyphs.Segment(image, new Rectangle(1043, 215, 132, 45), GlyphInk.White, threshold);
+            if (digits.Length < 3 || digits.Length > 4 || Math.Abs(digits[0].Bounds.Left - 1047) > 3) return 0;
+            Color blue = image.GetPixel(digits.Length == 4 ? 1169 : 1135, 230);
+            if (blue.B < 150 || blue.B - blue.R < 80) return 0;
             int level = 0, right = 1043;
             foreach (Glyph glyph in digits)
             {

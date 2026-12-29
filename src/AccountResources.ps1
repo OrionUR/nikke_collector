@@ -305,57 +305,41 @@ function Read-NikkeSynchronizerLevel {
 }
 
 function Read-NikkeOutpostRates {
-    param([Drawing.Bitmap]$Image, $Frame)
+    param([Drawing.Bitmap]$Image, $Frame, $Notice, [string]$Store)
+    if ($null -ne $Notice) { $Notice.correction=$null }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $rates = [ordered]@{}
-    $review = [ordered]@{ reason='unconfirmed-number'; attempts=[ordered]@{}; boundaries=[ordered]@{} }
+    $review = [ordered]@{
+        reason='unconfirmed-number'; attempts=[ordered]@{}; boundaries=[ordered]@{}
+        primary=[ordered]@{}; strokes=[ordered]@{}; assisted=[ordered]@{}; errors=[ordered]@{}
+    }
     $status = 'error'
     try {
-        foreach ($entry in $script:NikkeRateFields) {
-            $slash = Get-NikkeRateBoundary $Image $entry
-            $area = $entry.Area
-            $area.Width = $slash - 1 - $area.Left
-            $trace = [Collections.Generic.List[object]]::new()
-            $review.boundaries[$entry.Key] = [ordered]@{ slash=$slash; unit=$entry.Unit; labels=$trace }
-            $reads = [Collections.Generic.List[string]]::new()
-            $attempts = [Collections.Generic.List[object]]::new()
-            $review.attempts[$entry.Key] = $attempts
-            # Try stronger masks only when the established samples have not agreed.
-            foreach ($strength in @(80,86,92) + $entry.AdditionalStrengths) {
-                $attempt = [ordered]@{ threshold=$strength; value=$null }
-                $attempts.Add($attempt)
-                $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image, $area, $entry.Ink, $strength) |
-                    Where-Object { $_.Bounds.Height -ge 11 })
-                if (-not $digits.Count -or $digits[0].Bounds.Left -le $area.Left -or
-                    $digits[-1].Bounds.Right -ge $area.Right) { continue }
-                try {
-                    $value = -join ($digits | ForEach-Object { Read-NikkeGlyph $_ $script:NikkeRateDigits })
+        $row = Get-NikkeOutpostContext $Image $review $Store
+        foreach ($field in $script:NikkeRateFields) {
+            try { $rates[$field.Key] = Read-NikkeRateField $Image $field $review $row $Frame }
+            catch [OperationCanceledException] { throw }
+            catch {
+                $review.errors[$field.Key] = $_.Exception.GetBaseException().Message
+                if ($script:NikkeCaptureDiagnostics) {
+                    Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics "前哨基地/$($script:NikkeMaterialNames[$field.Key])" 'error' $review.attempts[$field.Key] $null $Frame $field.Label -Image $Image
                 }
-                catch { continue }
-                $attempt.value = $value
-                if ($reads.Contains($value)) {
-                    $reads.Add($value)
-                    $rates[$entry.Key] = [long]$value
-                    break
-                }
-                $reads.Add($value)
-            }
-            $confirmed = $rates.Contains($entry.Key)
-            if ($confirmed -and ([Math]::Abs($slash - $entry.Area.Right - 2) -gt 1 -or
-                $reads.Count -gt 2) -and -not (Test-NikkeRateAgreement $Image $entry $rates[$entry.Key] $trace)) {
-                $review.reason = 'boundary-conflict'
-                throw "前哨基地的 $($script:NikkeMaterialNames[$entry.Key]) 无法通过完整标签复核。"
-            }
-            if ($script:NikkeCaptureDiagnostics) {
-                $field = "前哨基地/$($script:NikkeMaterialNames[$entry.Key])"
-                $fieldStatus = if ($confirmed) { 'read' } else { 'error' }
-                Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics $field $fieldStatus $reads.ToArray() $rates[$entry.Key] $Frame $area -Image $Image
-            }
-            if (-not $confirmed) {
-                throw "无法确认前哨基地的 $($script:NikkeMaterialNames[$entry.Key]) 产出（$($reads -join ' / ')）。"
             }
         }
-        Confirm-NikkeOutpostRates $Image $rates $review
+        if ($review.errors.Count) {
+            $review.reason='unconfirmed-number'
+            throw ($review.errors.Values -join ' ')
+        }
+        Confirm-NikkeOutpostRates $Image $rates $review $row
+        if ($review.assisted.Count -and $null -ne $Notice) {
+            $items = @(foreach ($field in $script:NikkeRateFields) {
+                $key=$field.Key
+                if ($review.assisted.Contains($key)) {
+                    [pscustomobject]@{name=$script:NikkeMaterialNames[$key]; value=$rates[$key]; unit=$field.Unit; method=$review.assisted[$key]}
+                }
+            })
+            $Notice.correction = [pscustomobject]@{level=$row.level;items=$items}
+        }
         $status = 'read'
         return $rates
     }
@@ -716,9 +700,11 @@ function Invoke-NikkeAccountCapture {
     $page = Wait-NikkePage $window 'ResourceLobby' $Cancellation -TimeoutSeconds 30
     try {
         $page = Move-NikkeAccountPage $page @(715,1196) 'Outpost' $Cancellation
+        $outpostNotice = @{}
+        $proofStore = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'NikkeCollector\outpost-cn-full'
         $outpost = Read-NikkeResourcePageData $page $Cancellation {
             param($observed)
-            Read-NikkeOutpostRates $observed.Frame.Image $observed.Frame
+            Read-NikkeOutpostRates $observed.Frame.Image $observed.Frame $outpostNotice $proofStore
         } -Region ([Drawing.Rectangle]::new(1315,615,285,150)) -EvidenceRegions @()
         $page = Move-NikkeAccountPage $page @(1602,176) 'ResourceLobby' $Cancellation
 
@@ -745,6 +731,7 @@ function Invoke-NikkeAccountCapture {
         return [pscustomobject]@{
             synchronizerLevel = $level
             outpost = $outpost
+            outpostCorrection = $outpostNotice.correction
             materials = [pscustomobject]@{
                 credit = $materials['credit/'].quantity
                 battleData = $materials['battleData/'].quantity

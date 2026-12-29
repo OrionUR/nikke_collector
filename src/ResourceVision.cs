@@ -283,6 +283,70 @@ namespace NikkeCollector
             return Glyphs.SegmentMask(NumberMask(image, area, ink, strength), area);
         }
 
+        private static int Contrast(ResourceInk ink, int r, int g, int b)
+        {
+            switch (ink)
+            {
+                case ResourceInk.Gold: return r - b;
+                case ResourceInk.Blue: return b - r;
+                case ResourceInk.Red: return r - g;
+                default: return g - b;
+            }
+        }
+
+        // Use the original colour gradient, not the normalized binary template.
+        // 8 has a waist, 9 a break on the lower left, 5 an open upper right.
+        // An indistinct stroke is not a vote for any digit.
+        public static char RateStroke(Bitmap image, Glyph glyph, ResourceInk ink)
+        {
+            Rectangle b = glyph.Bounds;
+            if (b.Width < 5 || b.Width > 9 || b.Height < 13 || b.Height > 21) return '?';
+            int top = 0, bottom = 0, waist = 0, upperLeft = 255, upperRight = 255;
+            int lowerLeft = 255, lowerRight = 255;
+            for (int y = 0; y < b.Height; y++)
+            {
+                int left = 0, right = 0, center = 0, count = 0;
+                for (int x = 0; x < b.Width; x++)
+                {
+                    Color pixel = image.GetPixel(b.Left + x, b.Top + y);
+                    int contrast = Math.Max(0, Contrast(ink, pixel.R, pixel.G, pixel.B));
+                    int cx = (2 * x + 1) * 50 / b.Width;
+                    if (cx < 36) left = Math.Max(left, contrast);
+                    else if (cx > 64) right = Math.Max(right, contrast);
+                    else { center += contrast; count++; }
+                }
+                int cy = (2 * y + 1) * 50 / b.Height;
+                center /= count;
+                if (cy < 21) top = Math.Max(top, center);
+                if (cy > 78) bottom = Math.Max(bottom, center);
+                if (cy >= 39 && cy <= 58) waist = Math.Max(waist, center);
+                if (cy >= 22 && cy <= 36)
+                {
+                    upperLeft = Math.Min(upperLeft, left);
+                    upperRight = Math.Min(upperRight, right);
+                }
+                if (cy >= 61 && cy <= 74)
+                {
+                    lowerLeft = Math.Min(lowerLeft, left);
+                    lowerRight = Math.Min(lowerRight, right);
+                }
+            }
+            int peak = Math.Max(top, bottom);
+            if (peak < 115 || Math.Min(top, bottom) < peak * .55 ||
+                Math.Min(upperLeft, lowerRight) < peak * .60) return '?';
+            if (upperRight > peak * .60 && lowerLeft > peak * .60)
+            {
+                if (waist < peak * .43) return '0';
+                if (waist > peak * .72) return '8';
+            }
+            if (waist > peak * .66 && lowerLeft < peak * .44)
+            {
+                if (upperRight > peak * .60) return '9';
+                if (upperRight < peak * .44) return '5';
+            }
+            return '?';
+        }
+
         private static bool[,] NumberMask(Bitmap image, Rectangle area, ResourceInk ink, int strength)
         {
             byte[] pixels = Raster.ReadPixels(image, area);
@@ -292,15 +356,7 @@ namespace NikkeCollector
                 {
                     int index = (y * area.Width + x) * 4;
                     int b = pixels[index], g = pixels[index + 1], r = pixels[index + 2];
-                    int contrast;
-                    switch (ink)
-                    {
-                        case ResourceInk.Gold: contrast = r - b; break;
-                        case ResourceInk.Blue: contrast = b - r; break;
-                        case ResourceInk.Red: contrast = r - g; break;
-                        default: contrast = g - b; break;
-                    }
-                    mask[x, y] = contrast >= strength;
+                    mask[x, y] = Contrast(ink, r, g, b) >= strength;
                 }
             return mask;
         }

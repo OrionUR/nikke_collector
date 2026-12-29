@@ -1,17 +1,4 @@
-﻿# Only the screenshot-verified rows of the 202507 transfer table are bundled.
-function Import-NikkeOutpostTable {
-    param([string]$Path)
-    try {
-        $text = [IO.File]::ReadAllText($Path).Replace("`r`n","`n")
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try { $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace('-','') }
-        finally { $sha.Dispose() }
-        if ($hash -cne '7EA939454C7D38EB8691EA29D92672F3CAE0172433632BB5FCCF029A532C18A6') { return }
-        return ConvertFrom-Json -InputObject $text -ErrorAction Stop
-    }
-    catch { return }
-}
-$script:NikkeOutpostTable = Import-NikkeOutpostTable (Join-Path $PSScriptRoot 'outpost-verified.json')
+﻿. (Join-Path $PSScriptRoot 'OutpostTable.ps1')
 $script:NikkeOutpostTitle = [Drawing.Rectangle]::new(975,164,289,103)
 $script:NikkeRateFields = @(
     @{ Key='credit'; Ink='Gold'; Area=[Drawing.Rectangle]::new(1377,646,46,29)
@@ -65,7 +52,7 @@ function Test-NikkeRateAgreement {
 }
 
 function Read-NikkeRateLabel {
-    param([Drawing.Bitmap]$Image, $Field, [int]$Strength)
+    param([Drawing.Bitmap]$Image, $Field, [int]$Strength, $Evidence)
     # Read the whole label independently, including the slash and the actual unit.
     $glyphs = @([NikkeCollector.ResourceVision]::RateDigits($Image,$Field.Label,$Field.Ink,$Strength) |
         Where-Object { $_.Bounds.Height -ge 11 })
@@ -78,23 +65,121 @@ function Read-NikkeRateLabel {
         if ($digit.Bounds.Height -lt 13 -or $digit.Bounds.Width -notin 2..9 -or
             [Math]::Abs($digit.Bounds.Top - $glyphs[-1].Bounds.Top) -gt 3) { return }
     }
+    if ($null -ne $Evidence) {
+        $Evidence.stroke = -join @(foreach ($digit in $digits) {
+            [NikkeCollector.ResourceVision]::RateStroke($Image,$digit,$Field.Ink)
+        })
+        $Evidence.slash = $slash.Bounds.Left
+    }
     try { $number = -join ($digits | ForEach-Object { Read-NikkeGlyph $_ $script:NikkeRateDigits }) }
     catch { return }
     if ($number -cmatch '^[1-9][0-9]*$') { return "$number/$unit" }
 }
 
-function Confirm-NikkeOutpostRates {
-    param([Drawing.Bitmap]$Image, $Rates, $Review)
-    if (-not $script:NikkeOutpostTable) { $Review.reason = 'table-unavailable'; return }
-    $levels = @(foreach ($threshold in 165,205) {
+function Get-NikkeOutpostContext {
+    param([Drawing.Bitmap]$Image, $Review, [string]$Store)
+    $Review.thresholds = @(165,205)
+    $Review.levels = @(foreach ($threshold in $Review.thresholds) {
         [NikkeCollector.LevelVision]::OutpostLevel($Image,$threshold)
     })
-    $Review.thresholds = @(165,205)
-    $Review.levels = $levels
-    if (-not $levels[0] -or $levels[0] -ne $levels[1]) { $Review.reason = 'unknown-level'; return }
-    $row = $script:NikkeOutpostTable.levels.([string]$levels[0])
-    if ($row.cnVerifiedFull -isnot [bool] -or -not $row.cnVerifiedFull) { $Review.reason = 'unverified-level'; return }
+    if (-not $Review.levels[0] -or $Review.levels[0] -ne $Review.levels[1]) {
+        $Review.reason = 'unknown-level'
+        return
+    }
+    $row = Get-NikkeOutpostReference $Review.levels[0] $Store
+    if (-not $row) { $Review.reason='table-unavailable'; return }
+    $Review.reference = [ordered]@{
+        level=$row.level; version=$row.version; source=$row.source; full=$row.full
+        verified=$row.verified; proof=$row.proof
+    }
+    return $row
+}
 
+function Read-NikkeRateStrokes {
+    param([Drawing.Bitmap]$Image,$Field,[int]$Slash,$Trace)
+    # Segment the full label again with the faint edges intact. Both crops
+    # must independently name every digit, carry the right unit, and show
+    # the expected strokes. The level table does not participate in voting.
+    $strengths = if ($Field.Key -eq 'coreDust') { 110,115 } else { 60,70 }
+    $values = @(foreach ($strength in $strengths) {
+        $item = [ordered]@{threshold=$strength}
+        $label = Read-NikkeRateLabel $Image $Field $strength $item
+        $item.label = $label
+        $Trace.Add($item)
+        if (-not $label -or $label -cnotmatch '^([1-9][0-9]*)/([MH])$' -or
+            $Matches[2] -cne $Field.Unit -or [Math]::Abs($Slash-$item.slash) -gt 1) { continue }
+        $digits = $Matches[1]
+        if ($item.stroke.Length -ne $digits.Length) { continue }
+        $support = 0
+        for ($i=0; $i -lt $digits.Length; $i++) {
+            if ($digits[$i] -notin [char[]]'0589') { continue }
+            if ($digits[$i] -ne $item.stroke[$i]) { $support=0; break }
+            $support++
+        }
+        if ($support) { [long]$digits }
+    })
+    if ($values.Count -eq 2 -and $values[0] -eq $values[1]) { return $values[0] }
+}
+
+function Read-NikkeRateField {
+    param([Drawing.Bitmap]$Image,$Field,$Review,$Row,$Frame)
+    $key = $Field.Key
+    $slash = Get-NikkeRateBoundary $Image $Field
+    $area = $Field.Area
+    $area.Width = $slash - 1 - $area.Left
+    $labels = [Collections.Generic.List[object]]::new()
+    $Review.boundaries[$key] = [ordered]@{slash=$slash;unit=$Field.Unit;labels=$labels}
+    $reads = [Collections.Generic.List[string]]::new()
+    $attempts = [Collections.Generic.List[object]]::new()
+    $Review.attempts[$key] = $attempts
+    $value = $null
+    foreach ($strength in @(80,86,92) + $Field.AdditionalStrengths) {
+        $attempt = [ordered]@{threshold=$strength;value=$null}
+        $attempts.Add($attempt)
+        $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image,$area,$Field.Ink,$strength) |
+            Where-Object { $_.Bounds.Height -ge 11 })
+        if (-not $digits.Count -or $digits[0].Bounds.Left -le $area.Left -or
+            $digits[-1].Bounds.Right -ge $area.Right) { continue }
+        try { $number = -join ($digits | ForEach-Object { Read-NikkeGlyph $_ $script:NikkeRateDigits }) }
+        catch { continue }
+        $attempt.value = $number
+        $repeat = $reads.Contains($number)
+        $reads.Add($number)
+        if ($repeat) { $value = [long]$number; break }
+    }
+    $Review.primary[$key] = $value
+    $needsLabels = [Math]::Abs($slash - $Field.Area.Right - 2) -gt 1 -or $reads.Count -gt 2
+    $labelConflict = $value -and $needsLabels -and -not (Test-NikkeRateAgreement $Image $Field $value $labels)
+    $trace = [Collections.Generic.List[object]]::new()
+    $Review.strokes[$key] = $trace
+    $strokeValue = Read-NikkeRateStrokes $Image $Field $slash $trace
+    if ($strokeValue -and $strokeValue -ne $value -and $Row -and $strokeValue -eq $Row.full[$key]) {
+        $Review.assisted[$key] = 'raw-strokes'
+        $value = $strokeValue
+    }
+    elseif (($labelConflict -or -not $value) -and $Row.verified -and $value -ne $Row.full[$key] -and
+        (-not $strokeValue -or $strokeValue -eq $Row.full[$key]) -and
+        (Test-NikkeRateAgreement $Image $Field $Row.full[$key] $labels)) {
+        $Review.assisted[$key] = 'full-labels'
+        $value = $Row.full[$key]
+    }
+    elseif ($labelConflict) { throw "前哨基地的 $($script:NikkeMaterialNames[$key]) 无法通过完整标签复核。" }
+    elseif (-not $value) { throw "无法确认前哨基地的 $($script:NikkeMaterialNames[$key]) 产出（$($reads -join ' / ')）。" }
+    elseif ($strokeValue -and $value -ne $strokeValue) {
+        throw "前哨基地的 $($script:NikkeMaterialNames[$key]) 与原始笔画冲突。"
+    }
+    if ($script:NikkeCaptureDiagnostics) {
+        Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics "前哨基地/$($script:NikkeMaterialNames[$key])" 'read' $reads.ToArray() $value $Frame $area -Image $Image
+    }
+    return $value
+}
+
+function Confirm-NikkeOutpostRates {
+    param([Drawing.Bitmap]$Image, $Rates, $Review, $Row)
+    if (-not $PSBoundParameters.ContainsKey('Row')) { $Row = Get-NikkeOutpostContext $Image $Review }
+    if (-not $Row) { return }
+    if ($null -eq $Review.assisted) { $Review.assisted=[ordered]@{} }
+    if ($null -eq $Review.boundaries) { $Review.boundaries=[ordered]@{} }
     $fields = $script:NikkeRateFields
     foreach ($field in $fields) {
         if (-not $Rates[$field.Key]) {
@@ -102,52 +187,85 @@ function Confirm-NikkeOutpostRates {
             throw '前哨基地产出不完整。'
         }
     }
-    $different = @($fields | Where-Object { $Rates[$_.Key] -ne $row.full.($_.Key) })
-    if (-not $different.Count) { $Review.reason = 'matched'; return }
-    if (-not ($fields | Where-Object { $Rates[$_.Key] -ne $row.base.($_.Key) })) {
-        $Review.reason = 'base-rates'
+    $different = @($fields | Where-Object { $Rates[$_.Key] -ne $Row.full[$_.Key] })
+    if (-not $different.Count) {
+        $Review.reason = 'matched'
+        if ($Review.assisted.Count) {
+            $Review.reason = if ($Review.assisted.Values -contains 'raw-strokes') { 'confirmed-by-strokes' } else { 'confirmed-by-labels' }
+            return
+        }
+        if ($Row.verified -or -not $Row.path) { return }
+        # Only clean primary reads PLUS independently repeated full labels can
+        # promote a new level. Neither a correction nor a retry contributes.
+        foreach ($field in $fields) {
+            $key = $field.Key
+            $boundary = $Review.boundaries[$key]
+            if (-not $boundary -or $Review.primary[$key] -ne $Rates[$key] -or
+                @($Review.attempts[$key] | Where-Object { $_.value -and [long]$_.value -ne $Rates[$key] }).Count -or
+                -not (Test-NikkeRateAgreement $Image $field $Rates[$key] $boundary.labels)) {
+                $Review.reason='insufficient-proof'
+                return
+            }
+        }
+        $Review.proof = Save-NikkeOutpostProof $Row
         return
     }
     $Review.conflicts = @($different.Key)
-    # If every rate is below full and within its base-to-full range, we have
-    # no evidence of a full bonus. Keep the initial values only if the labels
-    # independently repeat all three. Never use a full rate for this case.
-    $partial = $different.Count -eq 3 -and -not ($fields | Where-Object {
-        $Rates[$_.Key] -lt $row.base.($_.Key) -or $Rates[$_.Key] -ge $row.full.($_.Key)
-    })
-    if ($different.Count -ne 1 -and -not $partial) {
-        $Review.reason = 'multiple-conflicts'
-        throw "防御等级 $($levels[0]) 与多项产出不符，无法确认加成或画面。"
+    if (-not $Row.verified) { $Review.reason='unverified-level'; return }
+    if (-not ($fields | Where-Object { $Rates[$_.Key] -ne $Row.base[$_.Key] })) {
+        $Review.reason = 'base-rates'
+        return
     }
-
-    # No result from another frame (or from the table) can be a vote.
+    # Multiple rates in the base-to-full range, or a recognizable base rate,
+    # can mean incomplete academy bonuses. Require independent label readings.
+    $inRange = -not ($fields | Where-Object {
+        $Rates[$_.Key] -lt $Row.base[$_.Key] -or $Rates[$_.Key] -gt $Row.full[$_.Key]
+    })
+    $partial = $inRange -and ($different.Count -ge 2 -or $Rates[$different[0].Key] -eq $Row.base[$different[0].Key])
+    if (-not $partial -and ($different.Count -eq 3 -or
+        ($different.Count -gt 1 -and $Review.boundaries.Count -ne 3))) {
+        $Review.reason = 'multiple-conflicts'
+        throw "防御等级 $($Row.level) 与多项产出不符，无法确认加成或画面。"
+    }
     $Review.labels = [ordered]@{}
-    $changed = if (-not $partial) { $different[0].Key }
-    $candidate = $null
     $valid = $true
+    $changes = [ordered]@{}
     foreach ($field in $fields) {
         $key = $field.Key
-        $number = if ($partial) { $Rates[$key] } else { $row.full.$key }
-        $expected = "$number/$($script:NikkeOutpostTable.units.$key)"
-        $counts = 0
-        # Too low fills a 0 into an 8. Too high breaks the left stroke of a 0.
+        $current = "$($Rates[$key])/$($field.Unit)"
+        $expected = "$($Row.full[$key])/$($field.Unit)"
         $Review.labels[$key] = @(foreach ($strength in $script:NikkeLabelStrengths) {
             $label = Read-NikkeRateLabel $Image $field $strength
-            [ordered]@{ threshold=$strength; label=$(if ($label) { $label }) }
-            if (-not $label) { continue }
-            if ($label -cne $expected) { $valid = $false; continue }
-            $counts++
-            if ($key -ceq $changed) { $candidate = [long]$label.Split('/')[0] }
+            [ordered]@{threshold=$strength;label=$label}
         })
-        if ($counts -lt 1 -or (($partial -or $key -ceq $changed) -and $counts -lt 2)) { $valid = $false }
+        if ($Review.assisted[$key] -eq 'raw-strokes' -and $current -ceq $expected) { continue }
+        $votes = @($Review.labels[$key] | Where-Object label | ForEach-Object { $_.label })
+        $target = if ($partial) { $current } else { $expected }
+        $needed = if ($partial -or $current -cne $target) { 2 } else { 1 }
+        $labelsMatch = $votes.Count -ge $needed -and -not @($votes -cne $target).Count
+        if ($labelsMatch) {
+            if ($target -cne $current) { $changes[$key]='full-labels' }
+            continue
+        }
+        # Repeated OCR can agree on the same wrong digit. A verified level
+        # takes priority for a numerical mismatch, never for a missing unit.
+        if (-not $partial -and $current -cne $target -and $Review.boundaries[$key] -and
+            $votes.Count -ge 2 -and -not @($votes -cne $current).Count) {
+            $changes[$key]='verified-level'
+            continue
+        }
+        $valid=$false
     }
-    if ($partial -and $valid) { $Review.reason = 'non-full-labels'; return }
-    if (-not $valid -or $null -eq $candidate) {
-        $Review.reason = 'inconsistent-labels'
-        throw "防御等级 $($levels[0]) 的产出与同帧数字及单位无法交叉确认。"
+    if (-not $valid) {
+        $Review.reason='inconsistent-labels'
+        throw "防御等级 $($Row.level) 的产出与同帧数字及单位无法交叉确认。"
     }
-    $Review.reason = 'confirmed-by-labels'
-    $Review.original = $Rates[$changed]
-    $Review.corrected = $candidate
-    $Rates[$changed] = $candidate
+    if ($partial) { $Review.reason='non-full-labels'; return }
+    foreach ($key in $changes.Keys) {
+        $Review.assisted[$key]=$changes[$key]
+        $Review.original=$Rates[$key]
+        $Review.corrected=$Row.full[$key]
+        $Rates[$key]=$Row.full[$key]
+    }
+    $Review.reason = if ($changes.Values -contains 'verified-level') { 'verified-level' } else { 'confirmed-by-labels' }
 }

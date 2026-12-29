@@ -458,17 +458,61 @@ $log.CaptureTabs.Add_SelectionChanged({
     if ($eventArgs.Source -eq $sender) { Request-NikkeActivityScroll }
 })
 function Save-NikkeCaptureDiagnostic {
+    param($Owner = $dialog, [switch]$PassThru)
     if ($script:capturePending -or -not $script:diagnosticRun) { return }
     $save = [Microsoft.Win32.SaveFileDialog]::new()
     $save.Filter = 'ZIP (*.zip)|*.zip'
     $save.DefaultExt = '.zip'
     $save.FileName = ('NIKKE-diagnostic-{0:yyyyMMdd-HHmmss}.zip' -f [DateTime]::Now)
-    if (-not $save.ShowDialog($dialog)) { return }
+    if (-not $save.ShowDialog($Owner)) { return }
     try {
         Save-NikkeDiagnosticArchive -Run $script:diagnosticRun -Destination $save.FileName -Messages $script:activityLines.ToArray()
         Add-NikkeActivity "已生成诊断包 $([IO.Path]::GetFileName($save.FileName))"
+        if ($PassThru) { return [IO.Path]::GetFileName($save.FileName) }
     }
-    catch { Add-NikkeActivity "生成诊断包失败。$($_.Exception.GetBaseException().Message)" }
+    catch {
+        Add-NikkeActivity "生成诊断包失败。$($_.Exception.GetBaseException().Message)"
+        if ($PassThru) { $Owner.FindName('CorrectionHint').Text = '诊断包保存失败，请重新选择保存位置。数据码可正常使用。' }
+    }
+}
+
+function Initialize-NikkeOutpostCorrection {
+    param($Window, $Correction)
+    $Window.FindName('CorrectionSummary').Text = "前哨基地有 $($Correction.items.Count) 项产出识别异常。已结合基地等级和原始画面完成校正，数据码可正常使用。"
+    $Window.FindName('CorrectionItems').ItemsSource = @(
+        [pscustomobject]@{ Name='防御等级'; Value="$($Correction.level) 级"; Unit=''; Divider='0' }
+        foreach ($item in $Correction.items) {
+            [pscustomobject]@{ Name=$item.name; Value=[string]$item.value; Unit=" /$($item.unit)"; Divider='1,0,0,0' }
+        }
+    )
+    $saveButton = $Window.FindName('SaveCorrection')
+    if (-not $script:diagnosticRun) {
+        $Window.FindName('CorrectionHint').Text = '本轮未能记录诊断信息，数据码可正常使用。'
+        $saveButton.IsEnabled = $false
+    }
+    $saveButton.Add_Click({
+        param($sender,$eventArgs)
+        $owner = [Windows.Window]::GetWindow($sender)
+        $fileName = Save-NikkeCaptureDiagnostic -Owner $owner -PassThru
+        if (-not $fileName) { return }
+        $owner.FindName('SavedFile').Text = $fileName
+        $owner.FindName('CorrectionPanel').Visibility = 'Collapsed'
+        $owner.FindName('SavedPanel').Visibility = 'Visible'
+        [void]$owner.FindName('FinishCorrection').Focus()
+    })
+}
+
+function Show-NikkeOutpostCorrection {
+    param($Correction)
+    try {
+        $prompt = Read-NikkeWindow (Join-Path $PSScriptRoot 'src\NikkeOutpostCorrection.xaml')
+        $prompt.Owner = $dialog
+        Initialize-NikkeOutpostCorrection $prompt $Correction
+        $ui.ModalShade.Visibility = 'Visible'
+        [void]$prompt.ShowDialog()
+    }
+    catch { Add-NikkeActivity "无法显示基地产出校正明细。$($_.Exception.GetBaseException().Message)" }
+    finally { $ui.ModalShade.Visibility = 'Collapsed' }
 }
 
 function Show-NikkeCaptureFailure {
@@ -735,6 +779,7 @@ $captureTimer.Add_Tick({
         return
     }
     $failureSummary = ''
+    $correction = $null
     $session = $null
     try {
         $output = @($script:captureWorker.EndInvoke($script:capturePending))
@@ -771,6 +816,10 @@ $captureTimer.Add_Tick({
         }
         Add-NikkeActivity $ui.StatusText.Text
         $failureSummary = Get-NikkeCaptureFailureSummary $session
+        if ($session.Resources.outpostCorrection -and $script:resourceCode -and $ui.CodeBox.Text -and -not $session.Stopped) {
+            $correction = $session.Resources.outpostCorrection
+            Add-NikkeActivity "前哨基地 $($correction.level) 级，已校正$($correction.items.name -join '、')。请将诊断包发给管理员 Orion。"
+        }
     }
     catch {
         $cause = $_.Exception.GetBaseException()
@@ -807,6 +856,9 @@ $captureTimer.Add_Tick({
     }
     if ($failureSummary -and -not $script:closeRequested -and $dialog.IsVisible) {
         Show-NikkeCaptureFailure $failureSummary
+    }
+    if ($correction -and -not $script:closeRequested -and $dialog.IsVisible) {
+        Show-NikkeOutpostCorrection $correction
     }
 })
 $ui.StartButton.Add_Click({ Start-NikkeCapture })
