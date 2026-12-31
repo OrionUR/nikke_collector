@@ -282,6 +282,22 @@ function Read-NikkeBoxHours {
     if (-not $Optional) { throw "无法确认资源盒小时数（$text）。" }
 }
 
+function Test-NikkeSynchronizerZero {
+    param([Drawing.Bitmap]$Image, [Drawing.Rectangle]$Area, [NikkeCollector.Glyph[]]$Digits)
+    # Only check the uncertain last glyph. Other digits can change shape as the ink threshold changes.
+    $last = $Digits[-1]
+    if ([NikkeCollector.LevelVision]::LevelDigit($last) -cne '0') { return $false }
+    foreach ($strength in 60,120,150) {
+        $other = @([NikkeCollector.ResourceVision]::RateDigits($Image, $Area, 'Gold', $strength) |
+            Where-Object { $_.Bounds.Height -ge 13 })
+        if ($other.Count -ne $Digits.Count -or
+            [Math]::Abs($other[-1].Bounds.Left - $last.Bounds.Left) -gt 2 -or
+            [Math]::Abs($other[-1].Bounds.Right - $last.Bounds.Right) -gt 2 -or
+            [NikkeCollector.LevelVision]::LevelDigit($other[-1]) -cne '0') { return $false }
+    }
+    return $true
+}
+
 function Read-NikkeSynchronizerLevel {
     param([Drawing.Bitmap]$Image)
     # The level is gold while the LV prefix and /200 suffix use white.
@@ -294,13 +310,21 @@ function Read-NikkeSynchronizerLevel {
     $right = $digits[-1].Bounds.Right + 4
     $bottom = ($digits.Bounds.Bottom | Measure-Object -Maximum).Maximum + 5
     $label = @($left,$top,($right - $left),($bottom - $top))
+    $prefixes = [Collections.Generic.List[string]]::new()
     $reads = foreach ($spec in @(@(4,'Original'),@(4,'Dark'),@(3,'Original'),@(5,'Original'),@(3,'SoftDark'))) {
         $text = Read-NikkeText $Image $label $spec[0] $spec[1]
-        if ($text.Length -eq $digits.Count -and $text -match '^[1-9]\d*$') { [int]$text }
+        if ($text.Length -ne $digits.Count) { continue }
+        if ($text -match '^[1-9]\d*$') { [int]$text }
+        elseif ($text -cmatch '^([1-9][0-9]*)[D囗]$') { $prefixes.Add($Matches[1]) }
     }
     $ranks = @($reads | Group-Object | Sort-Object Count -Descending)
     if ($ranks.Count -and $ranks[0].Count -ge 2 -and
         ($ranks.Count -eq 1 -or $ranks[0].Count -gt $ranks[1].Count)) { return [int]$ranks[0].Name }
+    if ($prefixes.Count -ge 2 -and @($prefixes | Select-Object -Unique).Count -eq 1) {
+        $candidate = [int]($prefixes[0] + '0')
+        if (-not @($reads | Where-Object { $_ -ne $candidate }).Count -and
+            (Test-NikkeSynchronizerZero $Image $area $digits)) { return $candidate }
+    }
     throw "无法确认首位妮姬的同步器等级（$($reads -join ' / ')）。"
 }
 
