@@ -16,8 +16,7 @@ function Get-NikkeRateBoundary {
     # Read their position before the narrow masks can vote on a clipped value.
     $positions = [Collections.Generic.List[int]]::new()
     foreach ($t in $script:NikkeLabelStrengths + @(80,86,92,118,120,122,124)) {
-        $glyphs = @([NikkeCollector.ResourceVision]::RateDigits($Image,$Field.Label,$Field.Ink,$t) |
-            Where-Object { $_.Bounds.Height -ge 11 })
+        $glyphs = [NikkeCollector.ResourceVision]::Digits($Image,$Field.Label,$Field.Ink,$t,11)
         if ($glyphs.Count -lt 3) { continue }
         $unit = [NikkeCollector.LevelVision]::RateUnit($glyphs[-2],$glyphs[-1])
         if ($unit -eq '?') { continue }
@@ -54,8 +53,7 @@ function Test-NikkeRateAgreement {
 function Read-NikkeRateLabel {
     param([Drawing.Bitmap]$Image, $Field, [int]$Strength, $Evidence)
     # Read the whole label independently, including the slash and the actual unit.
-    $glyphs = @([NikkeCollector.ResourceVision]::RateDigits($Image,$Field.Label,$Field.Ink,$Strength) |
-        Where-Object { $_.Bounds.Height -ge 11 })
+    $glyphs = [NikkeCollector.ResourceVision]::Digits($Image,$Field.Label,$Field.Ink,$Strength,11)
     if ($glyphs.Count -notin 3..7) { return }
     $slash = $glyphs[-2]
     $unit = [NikkeCollector.LevelVision]::RateUnit($slash,$glyphs[-1])
@@ -97,11 +95,16 @@ function Get-NikkeOutpostContext {
 
 function Read-NikkeRateStrokes {
     param([Drawing.Bitmap]$Image,$Field,[int]$Slash,$Trace)
-    # Segment the full label again with the faint edges intact. Both crops
-    # must independently name every digit, carry the right unit, and show
-    # the expected strokes. The level table does not participate in voting.
+    # Start with the calibrated pair. A faint label can supply extra masks,
+    # but only at new strengths and with the same unit, boundary and strokes.
     $strengths = if ($Field.Key -eq 'coreDust') { 110,115 } else { 60,70 }
-    $values = @(foreach ($strength in $strengths) {
+    $adaptive = [NikkeCollector.ResourceVision]::DigitThresholds($Image,$Field.Label,$Field.Ink)
+    if ($adaptive.Count) {
+        $start = if ($Field.Key -eq 'coreDust') { $adaptive[2] } else { $adaptive[0] }
+        $strengths += $start,($start + 8)
+    }
+    $values = [Collections.Generic.List[long]]::new()
+    foreach ($strength in ($strengths | Select-Object -Unique)) {
         $item = [ordered]@{threshold=$strength}
         $label = Read-NikkeRateLabel $Image $Field $strength $item
         $item.label = $label
@@ -112,13 +115,15 @@ function Read-NikkeRateStrokes {
         if ($item.stroke.Length -ne $digits.Length) { continue }
         $support = 0
         for ($i=0; $i -lt $digits.Length; $i++) {
-            if ($digits[$i] -notin [char[]]'0589') { continue }
+            if ($digits[$i] -notin [char[]]'05689') { continue }
             if ($digits[$i] -ne $item.stroke[$i]) { $support=0; break }
             $support++
         }
-        if ($support) { [long]$digits }
-    })
-    if ($values.Count -eq 2 -and $values[0] -eq $values[1]) { return $values[0] }
+        if (-not $support) { continue }
+        if ($values.Count -and $values[0] -ne [long]$digits) { return }
+        $values.Add([long]$digits)
+        if ($values.Count -eq 2) { return $values[0] }
+    }
 }
 
 function Read-NikkeRateField {
@@ -136,8 +141,7 @@ function Read-NikkeRateField {
     foreach ($strength in @(80,86,92) + $Field.AdditionalStrengths) {
         $attempt = [ordered]@{threshold=$strength;value=$null}
         $attempts.Add($attempt)
-        $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image,$area,$Field.Ink,$strength) |
-            Where-Object { $_.Bounds.Height -ge 11 })
+        $digits = [NikkeCollector.ResourceVision]::Digits($Image,$area,$Field.Ink,$strength,11)
         if (-not $digits.Count -or $digits[0].Bounds.Left -le $area.Left -or
             $digits[-1].Bounds.Right -ge $area.Right) { continue }
         try { $number = -join ($digits | ForEach-Object { Read-NikkeGlyph $_ $script:NikkeRateDigits }) }

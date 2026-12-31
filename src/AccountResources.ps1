@@ -16,6 +16,8 @@ $script:NikkeTimedBoxes = @('creditBox','battleDataBox','coreDustBox','growthSet
 $script:NikkeMaterialColors = @{ credit='Gold'; battleData='Blue'; coreDust='Red' }
 $script:NikkeIconProfiles = $null
 $script:NikkeQuantityPattern = '[0-9]{1,15}|[0-9]{1,3}(?:,[0-9]{3}){1,4}'
+$script:NikkeSyncDigits = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'synchronizer-digits.json') -Raw -Encoding UTF8 |
+    ConvertFrom-Json
 $script:NikkeRateDigits = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'resource-digits.json') -Raw -Encoding UTF8 |
     ConvertFrom-Json
 . (Join-Path $PSScriptRoot 'OutpostReview.ps1')
@@ -282,50 +284,67 @@ function Read-NikkeBoxHours {
     if (-not $Optional) { throw "无法确认资源盒小时数（$text）。" }
 }
 
-function Test-NikkeSynchronizerZero {
-    param([Drawing.Bitmap]$Image, [Drawing.Rectangle]$Area, [NikkeCollector.Glyph[]]$Digits)
-    # Only check the uncertain last glyph. Other digits can change shape as the ink threshold changes.
-    $last = $Digits[-1]
-    if ([NikkeCollector.LevelVision]::LevelDigit($last) -cne '0') { return $false }
-    foreach ($strength in 60,120,150) {
-        $other = @([NikkeCollector.ResourceVision]::RateDigits($Image, $Area, 'Gold', $strength) |
-            Where-Object { $_.Bounds.Height -ge 13 })
-        if ($other.Count -ne $Digits.Count -or
-            [Math]::Abs($other[-1].Bounds.Left - $last.Bounds.Left) -gt 2 -or
-            [Math]::Abs($other[-1].Bounds.Right - $last.Bounds.Right) -gt 2 -or
-            [NikkeCollector.LevelVision]::LevelDigit($other[-1]) -cne '0') { return $false }
-    }
-    return $true
-}
-
 function Read-NikkeSynchronizerLevel {
     param([Drawing.Bitmap]$Image)
-    # The level is gold while the LV prefix and /200 suffix use white.
+    # Only the gold level is eligible. The white LV prefix and /200 cap are outside its ink mask.
     $area = [Drawing.Rectangle]::new(2167,320,124,47)
-    $digits = @([NikkeCollector.ResourceVision]::RateDigits($Image, $area, 'Gold', 90) |
-        Where-Object { $_.Bounds.Height -ge 13 })
-    if ($digits.Count -notin 1..5) { throw '无法定位首位妮姬等级栏的金色数字。' }
+    $strengths = [NikkeCollector.ResourceVision]::DigitThresholds($Image,$area,'Gold')
+    $trace = [ordered]@{method='synchronizer-decision'; thresholds=$strengths; reason='segmentation'; value=$null}
+    if ($null -ne $script:NikkeDiagnosticReads) { $script:NikkeDiagnosticReads.Add($trace) }
+    if (-not $strengths.Count) { throw '同步器等级的金色笔画对比度不足。' }
+    $digits = [NikkeCollector.ResourceVision]::Digits($Image,$area,'Gold',$strengths[1],13)
+    if ($digits.Count -notin 1..5 -or $digits[0].Bounds.Left -le $area.Left -or
+        $digits[-1].Bounds.Right -ge $area.Right) { throw '无法定位首位妮姬等级栏的金色数字。' }
     $left = $digits[0].Bounds.X - 5
     $top = ($digits.Bounds.Y | Measure-Object -Minimum).Minimum - 4
     $right = $digits[-1].Bounds.Right + 4
     $bottom = ($digits.Bounds.Bottom | Measure-Object -Maximum).Maximum + 5
     $label = @($left,$top,($right - $left),($bottom - $top))
-    $prefixes = [Collections.Generic.List[string]]::new()
-    $reads = foreach ($spec in @(@(4,'Original'),@(4,'Dark'),@(3,'Original'),@(5,'Original'),@(3,'SoftDark'))) {
+    $evidence = Get-NikkeDigitEvidence $Image $area $digits $strengths $script:NikkeSyncDigits
+    $trace.positions = $evidence
+    $votes = [Collections.Generic.List[string]]::new()
+    $seen = [Collections.Generic.List[string]]::new()
+    $conflicts = [Collections.Generic.List[string]]::new()
+    $trace.reason = 'insufficient'
+    foreach ($spec in @(@(4,'Original'),@(4,'Dark'),@(3,'Original'),@(5,'Original'),@(3,'SoftDark'))) {
         $text = Read-NikkeText $Image $label $spec[0] $spec[1]
-        if ($text.Length -ne $digits.Count) { continue }
-        if ($text -match '^[1-9]\d*$') { [int]$text }
-        elseif ($text -cmatch '^([1-9][0-9]*)[D囗]$') { $prefixes.Add($Matches[1]) }
+        if (-not $text) { continue }
+        $seen.Add($text)
+        if ($text.Length -ne $digits.Count -or $text -cnotmatch '^[1-9日旦][0-9D囗日旦]*$') { continue }
+        $candidate = $text.ToCharArray()
+        $complete = $true
+        for ($i=0; $i -lt $digits.Count; $i++) {
+            $verified = $evidence[$i].confirmed
+            if ($candidate[$i] -in [char[]]'D囗日旦') {
+                $needed = if ($candidate[$i] -in [char[]]'D囗') { '0' } else { '8' }
+                if ($verified -cne $needed) { $complete=$false; break }
+                $candidate[$i] = [char]$needed
+            }
+            elseif ($verified -and $verified -cne [string]$candidate[$i]) {
+                $conflicts.Add($text)
+                $complete=$false
+                break
+            }
+        }
+        if ($complete) { $votes.Add((-join $candidate)) }
     }
-    $ranks = @($reads | Group-Object | Sort-Object Count -Descending)
-    if ($ranks.Count -and $ranks[0].Count -ge 2 -and
-        ($ranks.Count -eq 1 -or $ranks[0].Count -gt $ranks[1].Count)) { return [int]$ranks[0].Name }
-    if ($prefixes.Count -ge 2 -and @($prefixes | Select-Object -Unique).Count -eq 1) {
-        $candidate = [int]($prefixes[0] + '0')
-        if (-not @($reads | Where-Object { $_ -ne $candidate }).Count -and
-            (Test-NikkeSynchronizerZero $Image $area $digits)) { return $candidate }
+    $trace.votes = $votes.ToArray()
+    $trace.conflicts = $conflicts.ToArray()
+    # Never splice unrelated partial OCR strings into a level.
+    if ($votes.Count -ge 2 -and @($votes | Select-Object -Unique).Count -eq 1) {
+        $direct = @($seen | Where-Object {$_ -ceq $votes[0]}).Count
+        # Only an isolated outlier disproved by the pixels can be dropped.
+        # Repaired strings alone cannot overrule a different all-numeric read.
+        if (-not $conflicts.Count -or ($conflicts.Count -eq 1 -and
+            ($direct -ge 2 -or ($votes.Count -ge 3 -and $conflicts[0] -cmatch '[D囗日旦]')))) {
+            $trace.value = [int]$votes[0]
+            $trace.reason = if ($direct -ge 2 -and -not $conflicts.Count) { 'ocr' } else { 'pixel-review' }
+            return $trace.value
+        }
     }
-    throw "无法确认首位妮姬的同步器等级（$($reads -join ' / ')）。"
+    if ($conflicts.Count) { $trace.reason='stroke-conflict' }
+    elseif ($votes.Count -gt 1) { $trace.reason='ocr-conflict' }
+    throw "无法确认首位妮姬的同步器等级（$($seen -join ' / ')）。"
 }
 
 function Read-NikkeOutpostRates {

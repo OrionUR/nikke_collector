@@ -476,3 +476,8 @@ if ($failed.Count) {
     $failed | Select-Object -First 10 sample,variant,expected,actual,error | Format-Table -AutoSize
     throw "$($failed.Count) 项未通过。$out"
 }
+if ($Group -eq 'All') {
+    & (Join-Path $PSScriptRoot 'Test-NikkeSynchronizerLevel.ps1')
+    & (Join-Path $PSScriptRoot 'Test-NikkeDigitRecognition.ps1') -Frames $Frames
+    & (Join-Path $PSScriptRoot 'Export-NikkeRecognitionCoverage.ps1') -Frames $Frames
+}

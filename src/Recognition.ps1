@@ -382,37 +382,6 @@ function Read-NikkeStarLevel {
     throw "核心强化数字无法确认（$($reads -join ' / ')）。"
 }
 
-function Read-NikkeGlyph {
-    param([NikkeCollector.Glyph]$Glyph, $Profiles)
-    $best = $null
-    $lowest = [double]::PositiveInfinity
-    $second = [double]::PositiveInfinity
-    foreach ($profile in $Profiles.PSObject.Properties) {
-        $distance = [double]::PositiveInfinity
-        foreach ($sample in $profile.Value) {
-            $score = [NikkeCollector.Glyphs]::Distance($Glyph, $sample.shape, $sample.aspect)
-            $distance = [Math]::Min($distance, $score)
-        }
-        if ($distance -lt $lowest) {
-            $second = $lowest
-            $lowest = $distance
-            $best = $profile.Name
-        }
-        elseif ($distance -lt $second) { $second = $distance }
-    }
-    if ($null -ne $script:NikkeDiagnosticReads) {
-        $script:NikkeDiagnosticReads.Add([ordered]@{
-            method = 'glyph'; best = $best
-            distance = $(if (-not [double]::IsInfinity($lowest)) { [Math]::Round($lowest,4) })
-            nextDistance = $(if (-not [double]::IsInfinity($second)) { [Math]::Round($second,4) })
-        })
-    }
-    if ($lowest -gt 0.23 -or $second - $lowest -lt 0.034) {
-        throw ('数字字形不明确（最佳匹配 {0}，距离 {1:N3}，次佳距离 {2:N3}）。' -f $best,$lowest,$second)
-    }
-    return $best
-}
-
 function ConvertFrom-NikkePercentageGlyphs {
     param([NikkeCollector.Glyph[]]$Glyphs)
     for ($i = $glyphs.Count - 1; $i -gt 0; $i--) {

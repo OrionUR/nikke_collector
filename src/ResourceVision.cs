@@ -283,11 +283,43 @@ namespace NikkeCollector
             return Glyphs.SegmentMask(NumberMask(image, area, ink, strength), area);
         }
 
+        public static Glyph[] Digits(Bitmap image, Rectangle area, ResourceInk ink, int strength, int minHeight)
+        {
+            return Array.FindAll(RateDigits(image, area, ink, strength), g => g.Bounds.Height >= minHeight);
+        }
+
+        // Estimate the background and the bright ink from this field, excluding
+        // neutral whites (including the synchronizer cap) and isolated hot pixels.
+        public static int[] DigitThresholds(Bitmap image, Rectangle area, ResourceInk ink)
+        {
+            byte[] pixels = Raster.ReadPixels(image, area);
+            int[] histogram = new int[256];
+            int brightest = 0, colored = 0;
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                int b = pixels[i], g = pixels[i + 1], r = pixels[i + 2];
+                int contrast = Math.Max(0, Contrast(ink, r, g, b));
+                histogram[contrast]++;
+                if (contrast < 70) continue;
+                brightest += Math.Max(r, Math.Max(g, b));
+                colored++;
+            }
+            if (colored < 12) return new int[0];
+            int background = 0, peak = 255, n = 0;
+            while (background < 255 && (n += histogram[background]) < pixels.Length / 8) background++;
+            n = 0;
+            while (peak > 0 && (n += histogram[peak]) < Math.Max(6, colored / 6)) peak--;
+            int span = Math.Min(200, Math.Min(peak, brightest / colored) - background);
+            if (span < 80) return new int[0];
+            return Array.ConvertAll(new int[] { 30, 45, 60, 75 },
+                percent => background + (span * percent + 50) / 100);
+        }
+
         private static int Contrast(ResourceInk ink, int r, int g, int b)
         {
             switch (ink)
             {
-                case ResourceInk.Gold: return r - b;
+                case ResourceInk.Gold: return (g - b) * 4 >= r - b ? r - b : 0;
                 case ResourceInk.Blue: return b - r;
                 case ResourceInk.Red: return r - g;
                 default: return g - b;
@@ -295,14 +327,16 @@ namespace NikkeCollector
         }
 
         // Use the original colour gradient, not the normalized binary template.
-        // 8 has a waist, 9 a break on the lower left, 5 an open upper right.
+        // Check each side of the waist separately for 0, 5, 6, 8 and 9.
         // An indistinct stroke is not a vote for any digit.
         public static char RateStroke(Bitmap image, Glyph glyph, ResourceInk ink)
         {
             Rectangle b = glyph.Bounds;
-            if (b.Width < 5 || b.Width > 9 || b.Height < 13 || b.Height > 21) return '?';
+            bool wide = b.Width >= 10;
+            if (b.Width < 5 || b.Width > 27 || b.Height < 13 || b.Height > (wide ? 29 : 21)) return '?';
+            if (wide && (b.Width < b.Height * .60 || b.Width > b.Height * 1.2)) return '?';
             int top = 0, bottom = 0, waist = 0, upperLeft = 255, upperRight = 255;
-            int lowerLeft = 255, lowerRight = 255;
+            int lowerLeft = 255, lowerRight = 255, centerPeak = 0;
             for (int y = 0; y < b.Height; y++)
             {
                 int left = 0, right = 0, center = 0, count = 0;
@@ -311,6 +345,8 @@ namespace NikkeCollector
                     Color pixel = image.GetPixel(b.Left + x, b.Top + y);
                     int contrast = Math.Max(0, Contrast(ink, pixel.R, pixel.G, pixel.B));
                     int cx = (2 * x + 1) * 50 / b.Width;
+                    if (wide && Math.Abs(x - b.Width / 2) <= 1 && (y + .5) / b.Height >= .35 &&
+                        (y + .5) / b.Height <= .65) centerPeak = Math.Max(centerPeak, contrast);
                     if (cx < 36) left = Math.Max(left, contrast);
                     else if (cx > 64) right = Math.Max(right, contrast);
                     else { center += contrast; count++; }
@@ -336,9 +372,12 @@ namespace NikkeCollector
                 Math.Min(upperLeft, lowerRight) < peak * .60) return '?';
             if (upperRight > peak * .60 && lowerLeft > peak * .60)
             {
-                if (waist < peak * .43) return '0';
+                // A thick side can enter the binary waist mask. A faint real
+                // bridge in the central columns must still veto a zero.
+                if (waist < peak * .43 && (!wide || centerPeak < Math.Min(35, peak * .20))) return '0';
                 if (waist > peak * .72) return '8';
             }
+            if (waist > peak * .66 && lowerLeft > peak * .60 && upperRight < peak * .44) return '6';
             if (waist > peak * .66 && lowerLeft < peak * .44)
             {
                 if (upperRight > peak * .60) return '9';

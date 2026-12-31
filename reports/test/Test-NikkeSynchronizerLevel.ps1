@@ -12,7 +12,7 @@ function Assert-LevelVote([Drawing.Bitmap]$Image, [string[]]$Texts, [int]$Expect
     function Read-NikkeText { $answers.Dequeue() }
     try { $value = Read-NikkeSynchronizerLevel $Image }
     catch {
-        if ($Expected -or $_.Exception.Message -notlike '无法确认首位妮姬的同步器等级*') { throw }
+        if ($Expected -or $_.Exception.Message -notmatch '^(无法确认首位妮姬的同步器等级|同步器等级的金色笔画对比度不足)') { throw }
         return
     }
     if (-not $Expected -or $value -ne $Expected) { throw "OCR $($Texts -join '/') 期望 $Expected，实际 $value。" }
@@ -40,6 +40,41 @@ try {
     $g.FillRectangle([Drawing.Brushes]::Gold,2205,342,10,4)
     Assert-LevelVote $sample @('11D','11囗','11D','','') 0
     Assert-LevelVote $sample @('118','118','11囗','11D','') 118
+    Assert-LevelVote $sample @('118','118','110','118','') 118
+    Assert-LevelVote $sample @('118','118','110','110','') 0
+    Assert-LevelVote $sample @('110','110','110','110','110') 0
+    Assert-LevelVote $sample @('11日','11旦','118','','') 118
+
+    $area=[Drawing.Rectangle]::new(2167,320,124,47)
+    $normal=[NikkeCollector.ResourceVision]::DigitThresholds($sample,$area,'Gold')
+    $g.Clear([Drawing.Color]::Black)
+    $brush=[Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(166,129,21))
+    try {
+        foreach ($x in 2176,2189) { $g.FillRectangle($brush,$x,333,4,22) }
+        $g.FillRectangle($brush,2202,333,16,22)
+        $g.FillRectangle([Drawing.Brushes]::Black,2205,336,10,16)
+        $dim=[NikkeCollector.ResourceVision]::DigitThresholds($sample,$area,'Gold')
+        if ($dim.Count -ne 4 -or $dim[1] -ge $normal[1]) { throw '低亮度下未调整分割阈值。' }
+        Assert-LevelVote $sample @('11D','11囗','11D','','') 110
+    } finally { $brush.Dispose() }
+    $g.Clear([Drawing.Color]::Black)
+    $g.FillRectangle([Drawing.Brushes]::Red,2215,333,18,22)
+    $g.DrawString('/200',[Drawing.SystemFonts]::DefaultFont,[Drawing.Brushes]::White,2240,334)
+    Assert-LevelVote $sample @('200','200','200','200','200') 0
+
+    # Same top and bottom, different openings. Test the pixel reader without OCR.
+    foreach ($digit in '0','5','6','8','9') {
+        $g.Clear([Drawing.Color]::Black)
+        $g.FillRectangle([Drawing.Brushes]::Gold,2202,333,16,22)
+        $g.FillRectangle([Drawing.Brushes]::Black,2205,336,10,16)
+        if ($digit -ne '0') { $g.FillRectangle([Drawing.Brushes]::Gold,2205,342,10,4) }
+        if ($digit -in '5','6') { $g.FillRectangle([Drawing.Brushes]::Black,2215,336,3,6) }
+        if ($digit -in '5','9') { $g.FillRectangle([Drawing.Brushes]::Black,2202,346,3,6) }
+        $glyph=[NikkeCollector.ResourceVision]::Digits($sample,$area,'Gold',90,13)[0]
+        if ([string][NikkeCollector.ResourceVision]::RateStroke($sample,$glyph,'Gold') -cne $digit) {
+            throw "$digit 原始开口或笔画不符。"
+        }
+    }
     '已验证末位 0、正常数字、读数冲突、位数、白色后缀及中横笔画。'
 }
 finally { $faint.Dispose(); $g.Dispose(); $sample.Dispose() }
