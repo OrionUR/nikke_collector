@@ -58,3 +58,6 @@ function Get-NikkeDigitEvidence {
     })
     return ,$results
 }
+
+# Native-scale text marks only, no surrounding account or item imagery.
+$script:NikkeLabelProfiles = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'label-profiles.json') -Encoding UTF8 -Raw | ConvertFrom-Json

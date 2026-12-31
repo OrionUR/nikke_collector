@@ -165,7 +165,10 @@ try {
                     }
                     if ($case.Resources) {
                         $observed = @((Read-ArchiveText $resultZip 'resources/observations.jsonl') -split '\r?\n' | Where-Object { $_ } | ForEach-Object { ConvertFrom-Json $_ })
-                        if (@($observed | Where-Object field -CLike '前哨基地/*').Count -ne 3) { throw '资源诊断丢失此前采集的产出读数。' }
+                        $outpostRead = @($observed | Where-Object field -ceq '防御等级与产出复核')
+                        if ($outpostRead.Count -ne 1 -or $outpostRead[0].read.reason -ne 'verified-level' -or
+                            $outpostRead[0].read.reference.level -ne 589 -or
+                            @($observed | Where-Object field -CLike '前哨基地/*').Count) { throw '已校验等级必须记录查表依据并跳过三项产出识别。' }
                         if ($case.Ending -ceq 'failure') {
                             $failures = @($observed | Where-Object field -CEQ 'Waiting-Materials')
                             if (-not $result.outcome.capture.ResourceReadFailed -or $result.outcome.capture.Issues[0] -notmatch '材料页.*超时' -or

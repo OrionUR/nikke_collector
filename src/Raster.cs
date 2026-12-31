@@ -88,6 +88,39 @@ namespace NikkeCollector
             }
         }
 
+        // Small fixed-size labels (MAX and the hour badge) often merge into
+        // one connected component. Compare their luminance at native scale.
+        public static byte[] LabelLuma(Bitmap image, Rectangle area)
+        {
+            byte[] pixels = ReadPixels(image, area);
+            byte[] result = new byte[pixels.Length / 4];
+            for (int i = 0; i < result.Length; i++)
+                result[i] = (byte)((77 * pixels[i * 4 + 2] + 150 * pixels[i * 4 + 1] + 29 * pixels[i * 4]) >> 8);
+            return result;
+        }
+
+        public static double LabelDistance(Bitmap image, Rectangle area, byte[] sample)
+        {
+            if (sample.Length != area.Height * area.Width) throw new ArgumentException("Label dimensions");
+            Rectangle search = area;
+            search.Inflate(2, 2);
+            byte[] observed = LabelLuma(image, search);
+            long best = long.MaxValue;
+            for (int dy = 0; dy <= 4; dy++)
+                for (int dx = 0; dx <= 4; dx++)
+                {
+                    long error = 0;
+                    for (int y = 0; y < area.Height && error < best; y++)
+                        for (int x = 0; x < area.Width; x++)
+                        {
+                            int diff = observed[(dy + y) * search.Width + dx + x] - sample[y * area.Width + x];
+                            error += diff * diff;
+                        }
+                    best = Math.Min(best, error);
+                }
+            return Math.Sqrt((double)best / sample.Length) / 255.0;
+        }
+
         public static int CountGold(Bitmap source, Rectangle area)
         {
             int count = 0;

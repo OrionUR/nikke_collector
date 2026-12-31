@@ -129,7 +129,7 @@ foreach ($case in @(
                 finally { $g.Dispose() }
             }
             if ($row.field -ceq 'Read-Outpost') { continue }
-            $rates = Read-NikkeOutpostRates $frame
+            $rates = Read-NikkeOutpostLabels $frame
             if ($rates.credit -ne $case.Credit -or $rates.battleData -ne $case.BattleData -or $rates.coreDust -ne $case.CoreDust) {
                 throw "1920×1080 前哨基地 $($case.BattleData)/M 回放不符，实际读数为 $(ConvertTo-Json $rates -Compress)。"
             }

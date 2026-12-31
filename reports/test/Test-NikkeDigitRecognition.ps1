@@ -35,6 +35,36 @@ function Open-ConfirmedImage($Record,[string]$Id) {
     finally { $graphics.Dispose() }
 }
 
+function Test-SmallOutpost($Image) {
+    $store=Join-Path $Frames ('outpost-606-'+[guid]::NewGuid().ToString('N'))
+    $reference=Get-NikkeOutpostReference 606 $store
+    $result=@{outpost=$reference.full; synchronizerLevel=560;consumables=@();materials=@{credit=1;battleData=2;coreDust=3}}
+    $expected=New-NikkeResourceCode $result
+    # Verify the unreliable reads before obtaining clean, independent proof.
+    foreach ($width in 1350,1360,1370,1280,1366,2560) {
+        $view=Get-FixtureView $Image $width
+        try {
+            $notice=@{}
+            $result.outpost=Read-NikkeOutpostRates $view $null $notice $store
+            if (($result.outpost.Values -join '/') -cne '1100/11185/109' -or
+                (New-NikkeResourceCode $result) -cne $expected) { throw "606 级 $width 宽资源码错误。" }
+            $verified=(Get-NikkeOutpostReference 606 $store).verified
+            if ($reference.verified) {
+                if ($notice.correction) { throw '内置校验记录被忽略。' }
+            } elseif ($width -lt 2560) {
+                if ($notice.correction.level -ne 606 -or $verified) { throw "606 级 $width 宽校正或实测标记错误。" }
+            } elseif ($notice.correction -or -not $verified) { throw '606 级原图没有独立通过校验。' }
+        } finally { $view.Dispose() }
+    }
+    & {
+        function Read-NikkeOutpostLabels { throw '已校验等级不应重复读取产出。' }
+        $notice=@{}
+        $result.outpost=Read-NikkeOutpostRates $Image $null $notice $store
+        if ($notice.correction -or (New-NikkeResourceCode $result) -cne $expected) { throw '606 级复用校验记录失败。' }
+    }
+    '606 级缩放校正、正常读取、校验记录复用和资源码一致性验证通过。'
+}
+
 function Measure-DigitCase($Image,$Record,$Id,$Kind,$Width,$Shift='0,0') {
     $script:NikkeDiagnosticReads=[Collections.Generic.List[object]]::new()
     $value=$reason=$null
@@ -113,6 +143,9 @@ try {
         $image=Open-ConfirmedImage $record $file.BaseName
         try {
             Measure-DigitCase $image $record $file.BaseName confirmed $record.width
+            if ($record.field -eq 'Outpost' -and $record.expected -ceq '606/1100/11185/109') {
+                Test-SmallOutpost $image
+            }
             if ($record.field -eq 'Synchronizer' -and $record.expected -ne 'reject') {
                 $plates.Add(@{id=$file.BaseName; image=$image.Clone(); field='Synchronizer'; expected=$record.expected})
             }

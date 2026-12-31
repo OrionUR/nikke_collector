@@ -80,11 +80,19 @@ function Get-NikkeOutpostContext {
     $Review.levels = @(foreach ($threshold in $Review.thresholds) {
         [NikkeCollector.LevelVision]::OutpostLevel($Image,$threshold)
     })
-    if (-not $Review.levels[0] -or $Review.levels[0] -ne $Review.levels[1]) {
-        $Review.reason = 'unknown-level'
-        return
+    # A missing mask may be caused by a thin stroke. Never overrule a different level.
+    $votes = @($Review.levels | Where-Object { $_ -gt 0 })
+    if ($votes.Count -lt 2) {
+        foreach ($threshold in 175,185,195) {
+            $Review.thresholds += $threshold
+            $read = [NikkeCollector.LevelVision]::OutpostLevel($Image,$threshold)
+            $Review.levels += $read
+            if ($read) { $votes += $read }
+        }
+        if ($votes.Count -lt 3) { $Review.reason='unknown-level'; return }
     }
-    $row = Get-NikkeOutpostReference $Review.levels[0] $Store
+    if (@($votes | Select-Object -Unique).Count -ne 1) { $Review.reason='conflicting-levels'; return }
+    $row = Get-NikkeOutpostReference $votes[0] $Store
     if (-not $row) { $Review.reason='table-unavailable'; return }
     $Review.reference = [ordered]@{
         level=$row.level; version=$row.version; source=$row.source; full=$row.full
@@ -127,7 +135,7 @@ function Read-NikkeRateStrokes {
 }
 
 function Read-NikkeRateField {
-    param([Drawing.Bitmap]$Image,$Field,$Review,$Row,$Frame)
+    param([Drawing.Bitmap]$Image,$Field,$Review,$Frame)
     $key = $Field.Key
     $slash = Get-NikkeRateBoundary $Image $Field
     $area = $Field.Area
@@ -138,7 +146,9 @@ function Read-NikkeRateField {
     $attempts = [Collections.Generic.List[object]]::new()
     $Review.attempts[$key] = $attempts
     $value = $null
-    foreach ($strength in @(80,86,92) + $Field.AdditionalStrengths) {
+    $strengths = @(80,86,92) + $Field.AdditionalStrengths
+    $adaptive = [NikkeCollector.ResourceVision]::DigitThresholds($Image,$Field.Label,$Field.Ink)
+    foreach ($strength in ($strengths + $adaptive | Select-Object -Unique)) {
         $attempt = [ordered]@{threshold=$strength;value=$null}
         $attempts.Add($attempt)
         $digits = [NikkeCollector.ResourceVision]::Digits($Image,$area,$Field.Ink,$strength,11)
@@ -152,22 +162,12 @@ function Read-NikkeRateField {
         if ($repeat) { $value = [long]$number; break }
     }
     $Review.primary[$key] = $value
-    $needsLabels = [Math]::Abs($slash - $Field.Area.Right - 2) -gt 1 -or $reads.Count -gt 2
+    $needsLabels = [Math]::Abs($slash - $Field.Area.Right - 2) -gt 1 -or $reads.Count -gt 2 -or $strength -notin $strengths
     $labelConflict = $value -and $needsLabels -and -not (Test-NikkeRateAgreement $Image $Field $value $labels)
     $trace = [Collections.Generic.List[object]]::new()
     $Review.strokes[$key] = $trace
     $strokeValue = Read-NikkeRateStrokes $Image $Field $slash $trace
-    if ($strokeValue -and $strokeValue -ne $value -and $Row -and $strokeValue -eq $Row.full[$key]) {
-        $Review.assisted[$key] = 'raw-strokes'
-        $value = $strokeValue
-    }
-    elseif (($labelConflict -or -not $value) -and $Row.verified -and $value -ne $Row.full[$key] -and
-        (-not $strokeValue -or $strokeValue -eq $Row.full[$key]) -and
-        (Test-NikkeRateAgreement $Image $Field $Row.full[$key] $labels)) {
-        $Review.assisted[$key] = 'full-labels'
-        $value = $Row.full[$key]
-    }
-    elseif ($labelConflict) { throw "前哨基地的 $($script:NikkeMaterialNames[$key]) 无法通过完整标签复核。" }
+    if ($labelConflict) { throw "前哨基地的 $($script:NikkeMaterialNames[$key]) 无法通过完整标签复核。" }
     elseif (-not $value) { throw "无法确认前哨基地的 $($script:NikkeMaterialNames[$key]) 产出（$($reads -join ' / ')）。" }
     elseif ($strokeValue -and $value -ne $strokeValue) {
         throw "前哨基地的 $($script:NikkeMaterialNames[$key]) 与原始笔画冲突。"
@@ -178,98 +178,42 @@ function Read-NikkeRateField {
     return $value
 }
 
-function Confirm-NikkeOutpostRates {
-    param([Drawing.Bitmap]$Image, $Rates, $Review, $Row)
-    if (-not $PSBoundParameters.ContainsKey('Row')) { $Row = Get-NikkeOutpostContext $Image $Review }
-    if (-not $Row) { return }
-    if ($null -eq $Review.assisted) { $Review.assisted=[ordered]@{} }
-    if ($null -eq $Review.boundaries) { $Review.boundaries=[ordered]@{} }
-    $fields = $script:NikkeRateFields
-    foreach ($field in $fields) {
-        if (-not $Rates[$field.Key]) {
-            $Review.reason = 'missing-number'
-            throw '前哨基地产出不完整。'
-        }
+# Read the screen without access to the reference rates. Partial reads are
+# retained for a correction, but are never returned as a complete observation.
+function Read-NikkeOutpostLabels {
+    param([Drawing.Bitmap]$Image,$Frame,$Review)
+    if (-not $Review) { $Review = [ordered]@{} }
+    foreach ($key in 'attempts','boundaries','primary','strokes','errors','observed') {
+        $Review[$key] = [ordered]@{}
     }
-    $different = @($fields | Where-Object { $Rates[$_.Key] -ne $Row.full[$_.Key] })
-    if (-not $different.Count) {
-        $Review.reason = 'matched'
-        if ($Review.assisted.Count) {
-            $Review.reason = if ($Review.assisted.Values -contains 'raw-strokes') { 'confirmed-by-strokes' } else { 'confirmed-by-labels' }
-            return
-        }
-        if ($Row.verified -or -not $Row.path) { return }
-        # Only clean primary reads PLUS independently repeated full labels can
-        # promote a new level. Neither a correction nor a retry contributes.
-        foreach ($field in $fields) {
-            $key = $field.Key
-            $boundary = $Review.boundaries[$key]
-            if (-not $boundary -or $Review.primary[$key] -ne $Rates[$key] -or
-                @($Review.attempts[$key] | Where-Object { $_.value -and [long]$_.value -ne $Rates[$key] }).Count -or
-                -not (Test-NikkeRateAgreement $Image $field $Rates[$key] $boundary.labels)) {
-                $Review.reason='insufficient-proof'
-                return
+    foreach ($field in $script:NikkeRateFields) {
+        $key = $field.Key
+        try { $Review.observed[$key] = Read-NikkeRateField $Image $field $Review $Frame }
+        catch [OperationCanceledException] { throw }
+        catch [System.Management.Automation.RuntimeException] {
+            if ($_.FullyQualifiedErrorId -cne $_.Exception.Message) { throw }
+            $Review.errors[$key] = $_.Exception.Message
+            if ($script:NikkeCaptureDiagnostics) {
+                Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics "前哨基地/$($script:NikkeMaterialNames[$key])" 'error' $Review.attempts[$key] $null $Frame $field.Label -Image $Image
             }
         }
-        $Review.proof = Save-NikkeOutpostProof $Row
-        return
     }
-    $Review.conflicts = @($different.Key)
-    if (-not $Row.verified) { $Review.reason='unverified-level'; return }
-    if (-not ($fields | Where-Object { $Rates[$_.Key] -ne $Row.base[$_.Key] })) {
-        $Review.reason = 'base-rates'
-        return
-    }
-    # Multiple rates in the base-to-full range, or a recognizable base rate,
-    # can mean incomplete academy bonuses. Require independent label readings.
-    $inRange = -not ($fields | Where-Object {
-        $Rates[$_.Key] -lt $Row.base[$_.Key] -or $Rates[$_.Key] -gt $Row.full[$_.Key]
-    })
-    $partial = $inRange -and ($different.Count -ge 2 -or $Rates[$different[0].Key] -eq $Row.base[$different[0].Key])
-    if (-not $partial -and ($different.Count -eq 3 -or
-        ($different.Count -gt 1 -and $Review.boundaries.Count -ne 3))) {
-        $Review.reason = 'multiple-conflicts'
-        throw "防御等级 $($Row.level) 与多项产出不符，无法确认加成或画面。"
-    }
-    $Review.labels = [ordered]@{}
-    $valid = $true
-    $changes = [ordered]@{}
-    foreach ($field in $fields) {
+    if ($Review.errors.Count -and -not $Review.reference) { throw ($Review.errors.Values -join ' ') }
+    return $Review.observed
+}
+
+function Confirm-NikkeOutpostRates {
+    param([Drawing.Bitmap]$Image, $Rates, $Review, $Row)
+    # A verified level takes the fast path in Read-NikkeOutpostRates. Here the
+    # independent readings can prove a new level, never the table-corrected result.
+    $Review.assisted = [ordered]@{}
+    $Review.reason = 'matched'
+    foreach ($field in $script:NikkeRateFields) {
         $key = $field.Key
-        $current = "$($Rates[$key])/$($field.Unit)"
-        $expected = "$($Row.full[$key])/$($field.Unit)"
-        $Review.labels[$key] = @(foreach ($strength in $script:NikkeLabelStrengths) {
-            $label = Read-NikkeRateLabel $Image $field $strength
-            [ordered]@{threshold=$strength;label=$label}
-        })
-        if ($Review.assisted[$key] -eq 'raw-strokes' -and $current -ceq $expected) { continue }
-        $votes = @($Review.labels[$key] | Where-Object label | ForEach-Object { $_.label })
-        $target = if ($partial) { $current } else { $expected }
-        $needed = if ($partial -or $current -cne $target) { 2 } else { 1 }
-        $labelsMatch = $votes.Count -ge $needed -and -not @($votes -cne $target).Count
-        if ($labelsMatch) {
-            if ($target -cne $current) { $changes[$key]='full-labels' }
-            continue
+        if (-not $Rates[$key] -or $Rates[$key] -ne $Row.full[$key]) {
+            $Review.assisted[$key] = if ($Rates[$key]) { 'level-mismatch' } else { 'level-fallback' }
         }
-        # Repeated OCR can agree on the same wrong digit. A verified level
-        # takes priority for a numerical mismatch, never for a missing unit.
-        if (-not $partial -and $current -cne $target -and $Review.boundaries[$key] -and
-            $votes.Count -ge 2 -and -not @($votes -cne $current).Count) {
-            $changes[$key]='verified-level'
-            continue
-        }
-        $valid=$false
     }
-    if (-not $valid) {
-        $Review.reason='inconsistent-labels'
-        throw "防御等级 $($Row.level) 的产出与同帧数字及单位无法交叉确认。"
-    }
-    if ($partial) { $Review.reason='non-full-labels'; return }
-    foreach ($key in $changes.Keys) {
-        $Review.assisted[$key]=$changes[$key]
-        $Review.original=$Rates[$key]
-        $Review.corrected=$Row.full[$key]
-        $Rates[$key]=$Row.full[$key]
-    }
-    $Review.reason = if ($changes.Values -contains 'verified-level') { 'verified-level' } else { 'confirmed-by-labels' }
+    if ($Review.assisted.Count) { $Review.reason='corrected-by-level'; return }
+    if ($Row.path) { $Review.proof = Save-NikkeOutpostProof $Row }
 }

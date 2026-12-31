@@ -139,9 +139,10 @@ function Test-RateReview {
         Assert-Reading $table.cnVerifiedFull '536/554/571/588/589' '随包实测等级'
         $verified = [ordered]@{}
         $rates = Read-NikkeOutpostRates $im
-        Confirm-NikkeOutpostRates $im $rates $verified
+        $row=Get-NikkeOutpostContext $im $verified
+        if (-not $row.verified) { throw '漏认 589 级。' }
         Assert-Reading $verified.levels '589/589' '防御等级'
-        Assert-Reading $verified.reason 'matched' '历史截图已核对'
+        Assert-Reading $row.proof 'bundled' '历史截图已核对'
         Assert-Reading $rates.Values '1081/10963/107' '原图'
         if ((Import-NikkeOutpostTable $PSCommandPath) -or (Import-NikkeOutpostTable '')) { throw '错误表格被接受。' }
         $script:NikkeOutpostTable = $null
@@ -180,25 +181,16 @@ function Test-RateReview {
         try {
             Assert-Reading (Read-NikkeOutpostRates $im (New-TestFrame $im 101)).Values '1060/10726/105' '571'
             $last = Get-Content $script:NikkeCaptureDiagnostics.ObservationPath -Encoding UTF8 -Tail 1 | ConvertFrom-Json
-            Assert-Reading @($last.frameId,$last.read.reason,$last.images.Count) '101/matched/4' '基地诊断'
-            if (-not $last.read.attempts.battleData[0].threshold -or $null -eq $last.read.elapsedMs) { throw '缺少读数诊断。' }
+            Assert-Reading @($last.frameId,$last.read.reason,$last.images.Count) '101/verified-level/4' '基地诊断'
+            if ($last.read.attempts -or $null -eq $last.read.elapsedMs) { throw '已验证等级不应再识别产出。' }
         }
         finally { $script:NikkeCaptureDiagnostics = $null }
-        $rates = [ordered]@{ credit=1060; battleData=1072; coreDust=105 }
-        Confirm-NikkeOutpostRates $im $rates @{}
-        Assert-Reading $rates.battleData 10726 '战斗数据辑完整标签'
         Set-TestTitle $im 536
         foreach ($i in 0..2) { Set-TestNumber $im $i @(1019,10261,102)[$i] }
-        $rates = [ordered]@{ credit=1019; battleData=10261; coreDust=10 }
-        $trace = @{}
-        Confirm-NikkeOutpostRates $im $rates $trace
-        Assert-Reading @($rates.coreDust,$trace.original,$trace.reason) '102/10/confirmed-by-labels' '漏末位'
-        $rates.coreDust = 10
-        Assert-Refused { Confirm-NikkeOutpostRates $im @{credit=1019;coreDust=10} @{} } '不完整'
-        Assert-Refused { Confirm-NikkeOutpostRates $im @{credit=1019;battleData=1026;coreDust=10} @{} } '多项'
-        $trace = @{}
-        Confirm-NikkeOutpostRates $im @{credit=637;battleData=7076;coreDust=70} $trace
-        Assert-Reading $trace.reason 'base-rates' '基础加成'
+        $field = $script:NikkeRateFields[2]
+        $record = [Collections.Generic.List[object]]::new()
+        if (-not (Test-NikkeRateAgreement $im $field 102 $record)) { throw '完整的 102/H 标签未匹配。' }
+        if (Test-NikkeRateAgreement $im $field 10 $record) { throw '漏末位被当成了匹配。' }
         # Replace H with the real M silhouette, in the same ink as the core dust.
         $bad = $im.Clone()
         try {
@@ -210,11 +202,11 @@ function Test-RateReview {
                 }
             }
             Assert-Reading (Read-NikkeRateLabel $bad $script:NikkeRateFields[2] 115) '102/M' '错单位样张'
-            Assert-Refused { Confirm-NikkeOutpostRates $bad $rates @{} } '无法交叉确认'
+            Assert-Refused { Read-NikkeOutpostLabels $bad } '单位|边界|产出'
             $bad.Dispose()
             $bad = $im.Clone()
             Paint-Box $bad ([Drawing.Color]::Black) 1377 646 70 29
-            Assert-Refused { Confirm-NikkeOutpostRates $bad $rates @{} } '无法交叉确认'
+            Assert-Refused { Read-NikkeOutpostLabels $bad } '单位|边界|产出'
         }
         finally { $bad.Dispose() }
         & {
@@ -222,7 +214,7 @@ function Test-RateReview {
                 if ($Field.Key -eq 'coreDust' -and $Strength -eq 115) { return '10/H' }
                 return @{credit='1019/M';battleData='10261/M';coreDust='102/H'}[$Field.Key]
             }
-            Assert-Refused { Confirm-NikkeOutpostRates $im $rates @{} } '无法交叉确认'
+            if (Test-NikkeRateAgreement $im $field 102 $record) { throw '冲突单位读数被接受。' }
         }
 
         # Keep only one usable label per frame. Even two eligible frames must fail.
@@ -243,24 +235,23 @@ function Test-RateReview {
                 Read-NikkeResourcePageData $page ([Threading.CancellationToken]::None) {
                     param($observed)
                     $seen.Add($observed.Frame.FrameId)
-                    $log = @{}
-                    try { Confirm-NikkeOutpostRates $observed.Frame.Image $rates $log }
-                    finally {
-                        $votes = @($log.labels.coreDust | Where-Object { $_.label -ceq '102/H' })
-                        Assert-Reading $votes.Count 1 '单帧有效票数'
-                    }
+                    $labels = [Collections.Generic.List[object]]::new()
+                    if (Test-NikkeRateAgreement $observed.Frame.Image $field 102 $labels) { throw '跨帧累计票数。' }
+                    Assert-Reading $labels.Count 1 '单帧有效票数'
+                    throw '无法交叉确认'
                 }
             } '无法交叉确认'
             Assert-Reading $seen '102/103' '重新取帧'
-            Assert-Reading $rates.coreDust 10 '拒读未改原值'
         }
         finally { $weak.Dispose() }
 
         foreach ($i in 0..2) { Set-TestNumber $im $i @(1000,10000,100)[$i] }
-        Assert-Reading (Read-NikkeOutpostRates $im).Values '1000/10000/100' '部分加成'
+        Assert-Reading (Read-NikkeOutpostLabels $im).Values '1000/10000/100' '独立读取部分加成'
+        Assert-Reading (Read-NikkeOutpostRates $im).Values '1019/10261/102' '按已校验等级录入'
         Paint-Box $im ([Drawing.Color]::Black) 975 164 289 103
         foreach ($i in 0..2) { Set-TestNumber $im $i @(1041,10514,104)[$i] }
-        Assert-Reading (Read-NikkeOutpostRates $im).Values '1041/10514/104' '无标题合成数字'
+        Assert-Reading (Read-NikkeOutpostLabels $im).Values '1041/10514/104' '无标题合成数字'
+        Assert-Refused { Read-NikkeOutpostRates $im } '防御等级'
     }
     finally { $im.Dispose(); $script:NikkeOutpostTable = $table }
     '基地产出、同帧复核、单位和跨帧拒读通过。'

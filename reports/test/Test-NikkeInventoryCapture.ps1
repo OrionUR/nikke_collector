@@ -50,11 +50,16 @@ function Close-NikkeInventoryCard { New-GridFixture $script:scrollOffset }
 $readText = (Get-Command Read-NikkeText).ScriptBlock
 function Read-NikkeText {
     param($Image,$Area,$Scale=2,$Ink='Original')
-    if ($Area[0] -eq 1028 -and $Area[2] -eq 504 -and $script:dropHours -gt 0) {
+    # Cover both the combined panel and the independent title-line review.
+    if ($Area[0] -in 1028,1120 -and $Area[3] -in 43,45 -and $script:hideGrowthTitle) { return '成长套组' }
+    if ($Area[0] -eq 1028 -and $Area[2] -eq 504 -and $Area[3] -eq 88) {
+        $script:hideGrowthTitle = $script:dropHours -gt 0
+    }
+    if ($Area[0] -eq 1028 -and $Area[2] -eq 504 -and $Area[3] -eq 88 -and $script:dropHours -gt 0) {
         $script:dropHours--
         return '成长套组持有数:1'
     }
-    if ($script:dropTitle -and $Area[0] -eq 0 -and $Area[1] -eq 28) { return '物品' }
+    if ($script:dropTitle -and $Area[0] -eq 0 -and $Area[1] -in 28,18) { return '物品' }
     & $readText $Image $Area $Scale $Ink
 }
 

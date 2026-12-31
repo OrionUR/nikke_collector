@@ -337,7 +337,18 @@ function Read-NikkeStarLevel {
     $gold = [NikkeCollector.Raster]::CountGold($Image, [Drawing.Rectangle]::new(2308,241,179,62))
     $base = [int][Math]::Round($gold / 410.0)
     if ($base -gt 3 -or [Math]::Abs($gold - $base * 410) -gt 160) {
-        throw "星星图形无法确认（$gold）。"
+        # A resampled row of three stars can lose edge pixels. Require three
+        # equally spaced, comparably filled stars and an actual core badge.
+        $stars = @(foreach ($x in 2341,2371,2401) {
+            [NikkeCollector.Raster]::CountGold($Image,[Drawing.Rectangle]::new($x,241,30,62))
+        })
+        $range = $stars | Measure-Object -Minimum -Maximum -Sum
+        if ($range.Minimum -lt 310 -or $range.Maximum - $range.Minimum -gt 65 -or
+            $gold - $range.Sum -gt 70 -or $gold -gt 1070 -or
+            [NikkeCollector.Raster]::CountPurple($Image,[Drawing.Rectangle]::new(2428,234,58,62)) -lt 170) {
+            throw "星星图形无法确认（$gold）。"
+        }
+        $base = 3
     }
     $area = [Drawing.Rectangle]::new(2428,234,58,62)
     $purple = [NikkeCollector.Raster]::CountPurple($Image, $area)
@@ -379,6 +390,11 @@ function Read-NikkeStarLevel {
         }
         catch [System.Management.Automation.RuntimeException] {}
     }
+    # The M, A and X can merge at low resolution. Match the complete word
+    # only when the purple core badge and all three gold stars are present.
+    $distance = [NikkeCollector.Raster]::LabelDistance($Image,[Drawing.Rectangle]::new(2440,254,31,20),
+        [Convert]::FromBase64String($script:NikkeLabelProfiles.coreMax))
+    if ($distance -lt 0.23) { return @{ Stars=10; Display='3 星 + MAX' } }
     throw "核心强化数字无法确认（$($reads -join ' / ')）。"
 }
 

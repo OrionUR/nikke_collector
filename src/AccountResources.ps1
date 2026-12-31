@@ -78,6 +78,9 @@ function Get-NikkeResourcePage {
             })
             $titles = @(Read-NikkeText $Image @(0,28,140,48) 3)
             if ('物品栏' -cnotin $titles) { $titles += Read-NikkeText $Image @(0,28,140,48) 4 }
+            if ('物品栏' -cnotin $titles -and $active.Count -eq 1) {
+                $titles += Read-NikkeText $Image @(0,18,198,64) 2
+            }
             $tabReads = if ($active.Count) { $active -join ' / ' } else { '无' }
             if ('物品栏' -cnotin $titles) {
                 if ($null -ne $FailureDetail) {
@@ -138,6 +141,75 @@ function Test-NikkeSupplyNumber {
         $last.Left - $before.Right -ge 6 -and $before.Width -ge 16
 }
 
+# On a small window OCR often loses the title or a character in 持有数.
+# Locate the three-character label, colon and numeric run on the second
+# line before allowing a damaged prefix to supply a quantity vote.
+function Get-NikkeStockDigitCount {
+    param([Drawing.Bitmap]$Image,[int]$Top)
+    $area = [Drawing.Rectangle]::new(1028,($Top+45),504,43)
+    $counts = @(foreach ($t in 186,192,198,204) {
+        $glyphs = @([NikkeCollector.Glyphs]::SegmentDarkText($Image,$area,$t) | Where-Object { $_.Bounds.Height -ge 8 })
+        if ($glyphs.Count -lt 5) { continue }
+        $boxes = $glyphs.Bounds
+        $colon = @(3..5 | Where-Object { $_ -lt $boxes.Count-1 -and $boxes[$_].Width -le 6 -and $boxes[$_].Height -in 9..14 })
+        if ($colon.Count -ne 1) { continue }
+        $i = $colon[0]
+        if (($boxes[$i].Left - $boxes[0].Left) -notin 63..70 -or
+            ($boxes[$i+1].Left - $boxes[$i].Right) -notin 5..13 -or
+            [Math]::Abs($boxes[0].Left + $boxes[-1].Right - 2560) -gt 10) { continue }
+        $digits = $boxes[($i+1)..($boxes.Count-1)]
+        if (@($digits | Where-Object { $_.Height -notin 14..20 -or $_.Width -notin 6..13 }).Count) { continue }
+        $digits.Count
+    })
+    if ($counts.Count -ge 2 -and @($counts | Select-Object -Unique).Count -eq 1) { return $counts[0] }
+}
+
+function Read-NikkeStockLine {
+    param([Drawing.Bitmap]$Image,[int]$Top,$Previous)
+    $count = Get-NikkeStockDigitCount $Image $Top
+    if (-not $count) { return }
+    $scales = [Collections.Generic.HashSet[int]]::new()
+    $value = $Previous
+    foreach ($area in @(@(1120,($Top+45),320,43),@(1028,($Top+47),504,41),@(1180,($Top+47),200,36))) {
+        foreach ($scale in 1,2,3,4,5) {
+            $line = Read-NikkeText $Image $area $scale
+            if ($line -cnotmatch '^([^:0-9]{1,5}):([0-9]{1,15})$' -or $Matches[2].Length -ne $count) { continue }
+            if ($Matches[1].IndexOfAny([char[]]'持有数') -lt 0) { continue }
+            $number = [long]$Matches[2]
+            if ($null -ne $value -and $value -ne $number) { throw "持有数读数冲突（$value / $number）。" }
+            $value = $number
+            [void]$scales.Add($scale)
+        }
+        if ($scales.Count -ge 2) {
+            if ($null -ne $script:NikkeDiagnosticReads) {
+                $script:NikkeDiagnosticReads.Add([ordered]@{method='stock-line';digits=$count;scales=@($scales);value=$value})
+            }
+            return $value
+        }
+    }
+}
+
+function Read-NikkeBoxTitle {
+    param([Drawing.Bitmap]$Image,[int]$Top,[string]$ExpectedKind)
+    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $scales = [Collections.Generic.HashSet[int]]::new()
+    foreach ($area in @(@(1120,$Top,320,45),@(1028,$Top,504,43))) {
+        foreach ($scale in 1,2,3,4,5) {
+            $name = Read-NikkeText $Image $area $scale
+            $name = $name -creplace '^30夭(?=成长补给箱$)', '30天'
+            $name = $name -creplace '^成长套组:[丨Il]H$', '成长套组:1H'
+            $name = $name -creplace '^方舟官方补给物资[丨Il1|]$', '方舟官方补给物资I'
+            $kind = Get-NikkeResourceKind $name
+            if (-not $kind) { continue }
+            if ($ExpectedKind -and $ExpectedKind -cne $kind) { throw "物品栏图标与详情不符（$name）。" }
+            [void]$names.Add($name)
+            [void]$scales.Add($scale)
+        }
+        if ($names.Count -gt 1) { throw "物品名称或规格冲突（$($names -join ' / ')）。" }
+        if ($scales.Count -ge 2) { return @($names)[0] }
+    }
+}
+
 function Read-NikkeMaterialText {
     param($Detail)
     $image = $Detail.Frame.Image
@@ -188,6 +260,8 @@ function Read-NikkeMaterialText {
             return [pscustomobject]@{ Name=$name; Quantity=@($values)[0] }
         }
     }
+    $fallback = Read-NikkeStockLine $image $top @($values)[0]
+    if ($null -ne $fallback) { return [pscustomobject]@{ Name=$name; Quantity=$fallback } }
     throw "无法确认物品名称或持有数（$text）。"
 }
 
@@ -221,7 +295,15 @@ function Read-NikkeInventoryDetail {
         elseif ($name -cmatch '^方舟官方补给物资[《》]?$') { $arkSupplyCandidate = $true }
         elseif ($name -clike '成长套组*') { $incompleteGrowthSet = $name }
     }
-    if ($scales.Count -lt 2) { throw "无法确认物品名称或持有数（$text）。" }
+    if (($scales.Count -lt 2 -or -not $confirmedName) -and $ExpectedKind) {
+        $title = Read-NikkeBoxTitle $Detail.Frame.Image $area[1] $ExpectedKind
+        if ($title -and $confirmedName -and $title -cne $confirmedName) { throw '物品名称或规格冲突。' }
+        if ($title) { $confirmedName = $title }
+    }
+    if ($scales.Count -lt 2) {
+        if ($confirmedName) { $quantity = Read-NikkeStockLine $Detail.Frame.Image $area[1] $quantity }
+        if (-not $confirmedName -or $null -eq $quantity) { throw "无法确认物品名称或持有数（$text）。" }
+    }
     if ($arkSupplyCandidate -and -not $confirmedName -and $ExpectedKind -in '','arkSupplyI') {
         if ($null -ne $script:NikkeDiagnosticReads) {
             $script:NikkeDiagnosticReads.Add([ordered]@{ method='inventory-title-review' })
@@ -267,8 +349,28 @@ function Get-NikkeResourceKind {
     }
 }
 
+function Read-NikkeHourBadge {
+    param([Drawing.Bitmap]$Image,[int[]]$Area)
+    # Compare the whole hour label, including its numeral and 小时. Only
+    # known resource boxes use this path, never arbitrary inventory tiles.
+    if ($Area[2] -eq 63 -and $Area[3] -eq 23) {
+        $r = [Drawing.Rectangle]::new(($Area[0]+6),($Area[1]+5),38,15)
+        $profiles = $script:NikkeLabelProfiles.list
+    } elseif ($Area[2] -eq 68 -and $Area[3] -eq 29) {
+        $r = [Drawing.Rectangle]::new(($Area[0]+2),($Area[1]+5),45,18)
+        $profiles = $script:NikkeLabelProfiles.hours
+    } else { return }
+    $scores = @(foreach ($profile in $profiles.PSObject.Properties) {
+        $d = [NikkeCollector.Raster]::LabelDistance($Image,$r,[Convert]::FromBase64String($profile.Value))
+        [pscustomobject]@{hour=[int]$profile.Name; distance=$d}
+    })
+    $top = @($scores | Sort-Object distance)
+    if ($top.Count -gt 1 -and $top[0].distance -lt 0.112 -and
+        $top[1].distance - $top[0].distance -gt 0.006) { return $top[0].hour }
+}
+
 function Read-NikkeBoxHours {
-    param([Drawing.Bitmap]$Image, [int[]]$Area, [switch]$Optional, [switch]$KnownBox)
+    param([Drawing.Bitmap]$Image, [int[]]$Area, [switch]$Optional, [switch]$KnownBox, [int]$ExpectedHours)
     $partial = [Collections.Generic.List[int]]::new()
     $variants = @(@(4,'Original'),@(3,'Original'),@(5,'Original'))
     if ($KnownBox) { $variants += @(@(4,'Dark'),@(3,'Dark'),@(5,'Dark'),@(2,'Dark')) }
@@ -281,6 +383,12 @@ function Read-NikkeBoxHours {
     }
     $values = @($partial | Select-Object -Unique)
     if ($partial.Count -ge 2 -and $values.Count -eq 1) { return $values[0] }
+    # For an unreadable popup, require a matching list badge as well.
+    if ($KnownBox -and ($Optional -or $ExpectedHours) -and $values.Count -le 1) {
+        $badge = Read-NikkeHourBadge $Image $Area
+        if ($badge -and ($Optional -or $badge -eq $ExpectedHours) -and
+            (-not $values.Count -or $badge -eq $values[0])) { return $badge }
+    }
     if (-not $Optional) { throw "无法确认资源盒小时数（$text）。" }
 }
 
@@ -351,29 +459,28 @@ function Read-NikkeOutpostRates {
     param([Drawing.Bitmap]$Image, $Frame, $Notice, [string]$Store)
     if ($null -ne $Notice) { $Notice.correction=$null }
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    $rates = [ordered]@{}
-    $review = [ordered]@{
-        reason='unconfirmed-number'; attempts=[ordered]@{}; boundaries=[ordered]@{}
-        primary=[ordered]@{}; strokes=[ordered]@{}; assisted=[ordered]@{}; errors=[ordered]@{}
-    }
+    $review = [ordered]@{ reason='unknown-level'; assisted=[ordered]@{} }
+    $rates = $null
     $status = 'error'
     try {
         $row = Get-NikkeOutpostContext $Image $review $Store
-        foreach ($field in $script:NikkeRateFields) {
-            try { $rates[$field.Key] = Read-NikkeRateField $Image $field $review $row $Frame }
-            catch [OperationCanceledException] { throw }
-            catch {
-                $review.errors[$field.Key] = $_.Exception.GetBaseException().Message
-                if ($script:NikkeCaptureDiagnostics) {
-                    Write-NikkeDiagnosticObservation $script:NikkeCaptureDiagnostics "前哨基地/$($script:NikkeMaterialNames[$field.Key])" 'error' $review.attempts[$field.Key] $null $Frame $field.Label -Image $Image
+        if ($row.verified) {
+            $review.reason = 'verified-level'
+            $rates = $row.full
+        } elseif ($row) {
+            $observed = Read-NikkeOutpostLabels $Image $Frame $review
+            Confirm-NikkeOutpostRates $Image $observed $review $row
+            $rates = $row.full
+        } elseif ($review.reason -eq 'table-unavailable') {
+            $rates = Read-NikkeOutpostLabels $Image $Frame $review
+            foreach ($field in $script:NikkeRateFields) {
+                if (-not (Test-NikkeRateAgreement $Image $field $rates[$field.Key] $review.boundaries[$field.Key].labels)) {
+                    throw '产出表不可用，无法通过完整标签复核。'
                 }
             }
+        } else {
+            throw '无法确认前哨基地防御等级，请保持基地标题清晰可见。'
         }
-        if ($review.errors.Count) {
-            $review.reason='unconfirmed-number'
-            throw ($review.errors.Values -join ' ')
-        }
-        Confirm-NikkeOutpostRates $Image $rates $review $row
         if ($review.assisted.Count -and $null -ne $Notice) {
             $items = @(foreach ($field in $script:NikkeRateFields) {
                 $key=$field.Key
@@ -581,7 +688,7 @@ function Read-NikkeInventoryItem {
         $hours = [int]([regex]::Match($record.Name, '(?i)\d+(?=H$)').Value)
     }
     elseif ($kind -in $script:NikkeTimedBoxes) {
-        $hours = Read-NikkeBoxHours $Detail.Frame.Image @(1263,($Detail.CloseY + 83),68,29) -KnownBox
+        $hours = Read-NikkeBoxHours $Detail.Frame.Image @(1263,($Detail.CloseY + 83),68,29) -KnownBox -ExpectedHours $Candidate.Hours
     }
     if ($Candidate.Hours -and $Candidate.Hours -ne $hours) {
         throw "$($record.Name) 的小时数不一致。列表 $($Candidate.Hours) 小时，详情 $hours 小时。"

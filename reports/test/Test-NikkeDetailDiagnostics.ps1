@@ -65,7 +65,7 @@ if ($PSCmdlet.ParameterSetName -ceq 'Outpost') {
     try {
         Use-NikkeDetailEvidence $archive '*-Read-Outpost-Crop-*.png' {
             param($image)
-            $rates = Read-NikkeOutpostRates $image
+            $rates = Read-NikkeOutpostLabels $image
             if ($rates.credit -ne 1062 -or $rates.battleData -ne 10752 -or $rates.coreDust -ne 106) {
                 throw "前哨基地应读为 1062/10752/106，实测 $($rates.Values -join '/')。"
             }
@@ -121,7 +121,7 @@ if ($PSCmdlet.ParameterSetName -ceq 'SkillLevels') {
             }
             Use-NikkeDetailEvidence $earlier '*-Read-Outpost-Crop-*.png' {
                 param($image)
-                $actual = Read-NikkeOutpostRates $image
+                $actual = Read-NikkeOutpostLabels $image
                 if ($actual.credit -ne 1062 -or $actual.battleData -ne 10752 -or $actual.coreDust -ne 106) {
                     throw "基地读数不符。$($actual.Values -join '/')"
                 }
@@ -201,7 +201,7 @@ if ($PSCmdlet.ParameterSetName -ceq 'Readings') {
         } -Origin @(1067,962)
         Use-NikkeDetailEvidence $readings '00001-Read-Outpost-Crop-*.png' {
             param($image)
-            $rates = Read-NikkeOutpostRates $image
+            $rates = Read-NikkeOutpostLabels $image
             if ($rates.credit -ne 1055 -or $rates.battleData -ne 10673 -or $rates.coreDust -ne 105) {
                 throw '前哨基地产出应读为信用点 1055、战斗数据辑 10673、芯尘 105。'
             }
@@ -282,7 +282,7 @@ if ($PSCmdlet.ParameterSetName -ceq 'Fields') {
         }
         Use-NikkeDetailEvidence $fields '00001-Read-Outpost-Crop-*.png' {
             param($image)
-            $rates = Read-NikkeOutpostRates $image
+            $rates = Read-NikkeOutpostLabels $image
             if ($rates.credit -ne 1060 -or $rates.battleData -ne 10726 -or $rates.coreDust -ne 105) {
                 throw '防御前哨基地产出应读为信用点 1060、战斗数据辑 10726、芯尘 105。'
             }

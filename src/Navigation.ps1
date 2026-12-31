@@ -15,6 +15,7 @@ $script:GearIcons = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'equipment
 
 function Read-NikkeGearPart {
     param([Drawing.Bitmap]$Image, [int]$CloseY)
+    $iconPart = $null
     $icon = [NikkeCollector.Glyphs]::DescribeMutedIcon($Image, [Drawing.Rectangle]::new(954, ($CloseY + 37), 47, 44))
     if ($icon) {
         $ranks = @(foreach ($entry in $script:GearIcons.PSObject.Properties) {
@@ -26,10 +27,24 @@ function Read-NikkeGearPart {
         })
         $ranks = @($ranks | Sort-Object Distance | Select-Object -First 2)
         if ($ranks[0].Distance -lt 0.30 -and $ranks[1].Distance - $ranks[0].Distance -gt 0.08) {
-            return $ranks[0].Part
+            $iconPart = $ranks[0].Part
         }
     }
-    return Read-NikkeText $Image @(1007,($CloseY+42),83,39) 3 SoftDark
+    $titles = [Collections.Generic.List[string]]::new()
+    $area = @(1007,($CloseY+42),83,39)
+    foreach ($scale in 3,5,4,2) {
+        $title = Read-NikkeText $Image $area $scale SoftDark
+        if ($title -cin $script:SlotPoints.Keys) {
+            if (($iconPart -and $title -cne $iconPart) -or ($titles.Count -and $titles[0] -cne $title)) {
+                # In transition, wait for the next frame instead of accepting the wrong slot.
+                return
+            }
+            $titles.Add($title)
+            if ($iconPart -or $titles.Count -ge 2) { return $title }
+        }
+        if ($iconPart -and $scale -eq 5) { break }
+    }
+    return $iconPart
 }
 
 function Get-NikkeRoleSignature {
@@ -41,7 +56,18 @@ function Test-NikkeOverload {
     param([System.Drawing.Bitmap]$Image, [string]$Part, [int]$OffsetY)
     $badge = $script:GearBadgeAreas[$Part]
     $area = [Drawing.Rectangle]::new($badge[0], ($badge[1] + $OffsetY), $badge[2], $badge[3])
-    return [NikkeCollector.Raster]::CountPurple($Image, $area, $true) -gt 130
+    $tinted = [NikkeCollector.Raster]::CountPurple($Image, $area, $true)
+    if ($tinted -gt 130) { return $true }
+    # Resampling can turn red-purple pixels slightly blue. A plain purple
+    # background is insufficient, even when the icon is otherwise visible.
+    if ($tinted -lt 90 -or [NikkeCollector.Raster]::CountPurple($Image,$area) -lt 160) { return $false }
+    $detail = @{ Frame=@{Image=$Image}; OffsetY=$OffsetY }
+    try { $level = Read-NikkeGearCardLevel @{Detail=$detail} $Part }
+    catch [System.Management.Automation.RuntimeException] {
+        if ($_.FullyQualifiedErrorId -cne $_.Exception.Message) { throw }
+        return $false
+    }
+    return $level -cmatch '^0[0-5]$'
 }
 
 function Assert-NikkeRunning {
@@ -285,6 +311,7 @@ function Wait-NikkePage {
     $candidateSignature = $null
     $recordFailure = $script:NikkeCaptureDiagnostics -and -not $NoDiagnostic -and (-not $Quick -or $Expected -ne 'Search')
     $lastFrame = $null
+    $wrongPart = $null
     $failureDetail = $null
     $failureRegions = $null
     $blocker = $null
@@ -328,7 +355,9 @@ function Wait-NikkePage {
                 }
                 if ($null -ne $observation) {
                     if ($Part -and $observation.Part -cne $Part) {
-                        throw "打开了 $($observation.Part) 装备，预期为 $Part。"
+                        if ($wrongPart -eq $observation.Part) { throw "打开了 $($observation.Part) 装备，预期为 $Part。" }
+                        $wrongPart = $observation.Part
+                        continue
                     }
                     $same = -not $SameRole -or [NikkeCollector.Raster]::SameRoleShape($observation.Signature, $SameRole)
                     $newRole = -not $PreviousRole -or -not [NikkeCollector.Raster]::SameRoleShape($observation.Signature, $PreviousRole)

@@ -37,10 +37,10 @@ try {
         Set-TestTitle $im $lv
         foreach ($t in 165,205) { Assert-Reading ([NikkeCollector.LevelVision]::OutpostLevel($im,$t)) $lv "合成等级 $lv" }
     }
-    # Deliberately use a different level for the first frame. It must never be
-    # rewritten to agree, nor remembered as verified.
+    # A corrected frame must not count as a verification, even above 800.
     Set-TestTitle $im 801
-    Assert-Reading (Read-NikkeOutpostRates $im $null $notice $store).Values '1081/10963/107' '首次不吻合'
+    Assert-Reading (Read-NikkeOutpostRates $im $null $notice $store).Values '1321/13656/125' '首次不吻合按等级校正'
+    Assert-Reading $notice.correction.items.Count 3 '列出三项校正'
     if ((Get-NikkeOutpostReference 801 $store).verified) { throw '首次不吻合被提升。' }
     Copy-RateCrop $im
     $expected = @(1321,13656,125)
@@ -51,12 +51,16 @@ try {
     if ($notice.correction) { throw '独立命中不应提示校正。' }
     Set-TestNumber $im 0 '1301'
     Assert-Reading (Read-NikkeOutpostRates $im $null $notice $store).Values $expected '已实测优先'
-    Assert-Reading @($notice.correction.level,$notice.correction.items[0].name,$notice.correction.items[0].value) '801/信用点/1321' '单项校正'
-    Assert-Reading $notice.correction.items[0].method 'verified-level' '同帧稳定误读采用已验证值'
+    if ($notice.correction) { throw '已验证等级重复核对了产出。' }
+    & {
+        function Read-NikkeOutpostLabels { throw '已验证等级不应调用产出识别。' }
+        Assert-Reading (Read-NikkeOutpostRates $im $null $notice $store).Values $expected '直接复用本机实测'
+    }
     $unverified = Join-Path $work 'fresh'
     $notice=@{}
-    Assert-Reading (Read-NikkeOutpostRates $im $null $notice $unverified).Values '1301/13656/125' '同等级新存储'
-    if ($notice.correction -or (Get-NikkeOutpostReference 801 $unverified).verified) { throw '跨目录污染。' }
+    Assert-Reading (Read-NikkeOutpostRates $im $null $notice $unverified).Values $expected '同等级新存储'
+    Assert-Reading @($notice.correction.level,$notice.correction.items[0].name,$notice.correction.items[0].value) '801/信用点/1321' '单项校正'
+    if (-not $notice.correction -or (Get-NikkeOutpostReference 801 $unverified).verified) { throw '跨目录污染。' }
     [IO.File]::WriteAllText($verified.path,'cn/full/1/other/801/1321/13656/125')
     if ((Get-NikkeOutpostReference 801 $store).verified) { throw '过期记录被接受。' }
     Set-TestNumber $im 0 '1321'
@@ -69,11 +73,14 @@ try {
     $faint = $im.Clone()
     try {
         Paint-Box $faint ([Drawing.Color]::Black) 1575 710 14 27
-        Assert-Refused { Read-NikkeOutpostRates $faint $null $notice $store } '单位'
+        Assert-Refused { Read-NikkeOutpostLabels $faint } '单位'
+        Assert-Reading (Read-NikkeOutpostRates $faint $null $notice $unverified).Values $expected '缺单位按等级录入'
+        if (-not $notice.correction -or (Get-NikkeOutpostReference 801 $unverified).verified) { throw '缺单位不允许实测通过。' }
     } finally { $faint.Dispose() }
     foreach ($i in 0..2) { Set-TestNumber $im $i @(1100,12000,108)[$i] }
-    Assert-Reading (Read-NikkeOutpostRates $im $null $notice $store).Values '1100/12000/108' '非满加成'
-    if ($notice.correction) { throw '部分加成被校正。' }
+    Assert-Reading (Read-NikkeOutpostLabels $im).Values '1100/12000/108' '原始非满加成'
+    Assert-Reading (Read-NikkeOutpostRates $im $null $notice $unverified).Values $expected '按满加成口径录入'
+    if ($notice.correction.items.Count -ne 3 -or (Get-NikkeOutpostReference 801 $unverified).verified) { throw '校正误标实测。' }
 } finally { $im.Dispose() }
 '参考表、外推、首次独立验证、重载、冲突、失效与加成检查通过。'
 
@@ -92,6 +99,8 @@ function Save-NikkeCaptureDiagnostic {
 if (-not $Diagnostic) { '未指定实拍包，跳过 588 级实拍回放。'; return }
 foreach ($id in 116,117) {
     $im=Get-OutpostDiagnosticFrame $Diagnostic $id
+    $previousVerified=$table.cnVerifiedFull
+    $table.cnVerifiedFull=@($previousVerified | Where-Object { $_ -ne 588 })
     $script:diagnosticRun=New-NikkeDiagnosticRun ([version]'0.6.0') 0 $true
     $script:NikkeCaptureDiagnostics=@{Directory=(Join-Path $script:diagnosticRun.Directory 'resources'); Sequence=0}
     try {
@@ -100,19 +109,10 @@ foreach ($id in 116,117) {
         Assert-Reading $rates.Values '1080/10950/107' "实拍帧 $id"
         Assert-Reading $notice.correction.items.name '信用点/战斗数据辑' '仅提示异常项目'
         $record = Get-Content $script:NikkeCaptureDiagnostics.ObservationPath -Encoding UTF8 -Tail 1 | ConvertFrom-Json
-        Assert-Reading @($record.frameId,$record.read.reason,$record.images.Count,$record.read.primary.credit) "$id/confirmed-by-strokes/4/1000" '同帧原始诊断'
+        Assert-Reading @($record.frameId,$record.read.reason,$record.images.Count,$record.read.primary.credit) "$id/corrected-by-level/4/1000" '同帧原始诊断'
         Assert-Reading $record.read.strokes.credit.stroke '?080/?080' '信用点中横'
         Assert-Reading $record.read.strokes.battleData.stroke '?0950/?0950' '战斗数据辑中横与侧边'
-        # Remove the built-in proof for this run only. A correction cannot
-        # bootstrap itself into the local verified set.
-        $previousVerified=$table.cnVerifiedFull
-        try {
-            $table.cnVerifiedFull=@()
-            $script:NikkeCaptureDiagnostics=$null
-            $unproven=@{}
-            Assert-Reading (Read-NikkeOutpostRates $im $null $unproven $store).Values '1080/10950/107' '独立笔画复核'
-            if ((Get-NikkeOutpostReference 588 $store).verified) { throw '校正值被误用作实测证据。' }
-        } finally { $table.cnVerifiedFull=$previousVerified }
+        if ((Get-NikkeOutpostReference 588 $store).verified) { throw '校正值被误用作实测证据。' }
         $result=[pscustomobject]@{outpost=$rates;synchronizerLevel=582;materials=@{credit=1;battleData=2;coreDust=3};consumables=@()}
         $code=New-NikkeResourceCode $result
         $result | Add-Member NoteProperty outpostCorrection $notice.correction
@@ -152,6 +152,7 @@ foreach ($id in 116,117) {
         "588 级第 $id 帧的原始笔画、校正明细、保存诊断 ZIP 和资源码通过。"
     } finally {
         $im.Dispose()
+        $table.cnVerifiedFull=$previousVerified
         if ($window) { $window.Close() }
         $script:NikkeCaptureDiagnostics=$null
         Remove-NikkeDiagnosticRun $script:diagnosticRun

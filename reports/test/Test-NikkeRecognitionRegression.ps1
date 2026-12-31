@@ -94,6 +94,7 @@ function Open-FixtureCrop($File,$X,$Y) {
     finally { $bmp.Dispose(); $g.Dispose() }
 }
 
+# Keep the raw recognition and rejection baselines independent of level lookup.
 if ($Group -in 'All','Rates') {
     $region = [Drawing.Rectangle]::new(1315,615,285,150)
     foreach ($sample in @(
@@ -113,7 +114,7 @@ if ($Group -in 'All','Rates') {
                         $view = Copy-FixturePanel $base $region $dx $dy
                         try {
                             $label = if ($isFull) { "w$size-x$dx" } else { "y$dy-x$dx" }
-                            Measure-Fixture $path Rate $split $label $sample[1] { (Read-NikkeOutpostRates $view).Values }
+                            Measure-Fixture $path Rate $split $label $sample[1] { (Read-NikkeOutpostLabels $view).Values }
                         }
                         finally { $view.Dispose() }
                     }
@@ -125,10 +126,18 @@ if ($Group -in 'All','Rates') {
                     $im = Get-FixtureView $source $width
                     try {
                         $target = if ($width -lt 1600) { 'reject' } else { $sample[1] }
-                        Measure-Fixture $path RateFull $split "w$width" $target { (Read-NikkeOutpostRates $im).Values }
+                        Measure-Fixture $path RateFull $split "w$width" $target { (Read-NikkeOutpostLabels $im).Values }
+                        if (((Read-NikkeOutpostRates $im).Values -join '/') -cne $sample[1]) {
+                            throw "$width 宽的 589 级最终产出不正确。"
+                        }
                         foreach ($dx in -6,-3,-1,0,3,6) {
                             $view = Copy-FixturePanel $im $region $dx 0 1
-                            try { Measure-Fixture $path RateJPEG $split "w$width-x$dx" reject { (Read-NikkeOutpostRates $view).Values } }
+                            try {
+                                Measure-Fixture $path RateJPEG $split "w$width-x$dx" reject { (Read-NikkeOutpostLabels $view).Values }
+                                if (((Read-NikkeOutpostRates $view).Values -join '/') -cne $sample[1]) {
+                                    throw "589 级压缩样本 $width / $dx 未恢复正确产出。"
+                                }
+                            }
                             finally { $view.Dispose() }
                         }
                     }
