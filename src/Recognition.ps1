@@ -376,12 +376,17 @@ function Read-NikkeStarLevel {
         (Read-NikkeText $Image @(2435,247,40,33) 3),
         (Read-NikkeText $Image @(2435,246,40,36) 4 Light)
     )
-    foreach ($text in $reads) {
-        $core = ($text.ToUpperInvariant().Normalize([Text.NormalizationForm]::FormD) -replace '\p{Mn}','') -replace '^[OØ〇BD](?=[1-6]$)', '0'
-        if ($core -match 'MAX') { return @{ Stars = 10; Display = '3 星 + MAX' } }
-        if ($core -match '^0[1-6]$') {
-            return @{ Stars = 3 + [int]$core; Display = "3 星 + $core" }
-        }
+    $cores = @($(foreach ($text in $reads) {
+        $core = $text.ToUpperInvariant().Normalize([Text.NormalizationForm]::FormD) -replace '\p{Mn}',''
+        if ($core -match 'MAX') { 'MAX'; continue }
+        # B can only be 0 in the leading position of a two-digit core badge.
+        $core = ConvertFrom-NikkeNumberText ($core -creplace '^B(?=.$)','0')
+        if ($core -cmatch '^0[1-6]$') { $core }
+    }) | Select-Object -Unique)
+    if ($cores.Count -gt 1) { throw "核心强化读数冲突（$($cores -join ' / ')）。" }
+    if ($cores.Count -eq 1) {
+        if ($cores[0] -ceq 'MAX') { return @{ Stars = 10; Display = '3 星 + MAX' } }
+        return @{ Stars = 3 + [int]$cores[0]; Display = "3 星 + $($cores[0])" }
     }
     if ($glyphs.Count -eq 3) {
         try {
@@ -444,7 +449,7 @@ function Read-NikkePercentage {
     $candidates = @(
         try { ConvertFrom-NikkePercentageGlyphs $glyphs }
         catch { $originalFailure = $_ }
-        foreach ($strength in 55,64,75,85) {
+        foreach ($strength in 55,64,75,85,105,135) {
             $blueGlyphs = [NikkeCollector.ResourceVision]::RateDigits($Image, $area, 'Blue', $strength)
             try { ConvertFrom-NikkePercentageGlyphs $blueGlyphs } catch {}
         }
@@ -454,7 +459,9 @@ function Read-NikkePercentage {
         $ocrArea = @($area.X, $area.Y, $area.Width, $area.Height)
         $candidates += @(foreach ($scale in 4,5) {
             $read = Read-NikkeText $Image $ocrArea $scale
-            if ($read -cmatch '^[0-9]{1,3}\.[0-9]{2}%$') { $read }
+            if ($read -cnotmatch '^(.{1,3}\..{2})%$') { continue }
+            $percent = ConvertFrom-NikkeNumberText $Matches[1]
+            if ($percent -cmatch '^[0-9]{1,3}\.[0-9]{2}$') { "$percent%" }
         })
         $valid = @(Get-NikkeAffixTierCandidates $Label $candidates)
     }
@@ -474,7 +481,9 @@ function Test-NikkeEmptyAffix {
     $icon = [NikkeCollector.Glyphs]::DescribeMutedIcon($Image, $textArea)
     $sample = $script:GlyphProfiles.emptyAffix
     if (-not $icon -or [NikkeCollector.Glyphs]::Distance($icon, $sample.shape, $sample.aspect) -gt 0.18) {
-        return $false
+        $area = [Drawing.Rectangle]::new(1214,($Center-13),113,27)
+        $mark = [NikkeCollector.Raster]::TextMark($Image,$area,$false)
+        if ([NikkeCollector.Raster]::TextMarkDistance($mark,$script:NikkeTextMarks.affix.'未获得效果',4) -gt 0.21) { return $false }
     }
 
     # An empty slot has centered text and no separate name or percentage.
@@ -483,6 +492,22 @@ function Test-NikkeEmptyAffix {
     return (-not [NikkeCollector.Glyphs]::DescribeMutedIcon($Image, $left) -and
         [NikkeCollector.Glyphs]::Segment($Image, $tail, 'GearValue').Count -eq 0 -and
         [NikkeCollector.ResourceVision]::RateDigits($Image, $tail, 'Blue', 55).Count -eq 0)
+}
+
+function Find-NikkeAffixMark {
+    param([Drawing.Bitmap]$Image,[int]$Center)
+    $light = $Image.GetPixel(1485,$Center).GetBrightness() -lt .35
+    $area = [Drawing.Rectangle]::new(1084,($Center-13),200,27)
+    $mark = [NikkeCollector.Raster]::TextMark($Image,$area,$light)
+    if (-not $mark) { return }
+    $best = $next = 1
+    $label = $null
+    foreach ($name in $script:AffixNames) {
+        $score = [NikkeCollector.Raster]::TextMarkDistance($mark,$script:NikkeTextMarks.affix.$name,25)
+        if ($score -lt $best) { $next=$best; $best=$score; $label=$name }
+        elseif ($score -lt $next) { $next=$score }
+    }
+    if ($best -le 0.185 -and $next - $best -ge 0.01) { return $label }
 }
 
 function Read-NikkeAffix {
@@ -494,6 +519,9 @@ function Read-NikkeAffix {
             if ($labelText.Contains($label)) { return ,@($label, (Read-NikkePercentage $Image $Center $label)) }
         }
     }
+    $match = Find-NikkeAffixMark $Image $Center
+    if ($match) { return ,@($match, (Read-NikkePercentage $Image $Center $match)) }
+    if (Test-NikkeEmptyAffix $Image $Center) { return }
     foreach ($adjustment in 0,-4,3) {
         $area = @(1090,($Center - 16 + $adjustment),315,33)
         foreach ($ink in 'Original','Dark','Light') {
@@ -506,7 +534,6 @@ function Read-NikkeAffix {
             }
         }
     }
-    if (Test-NikkeEmptyAffix $Image $Center) { return }
 
     $nameAreas = @(
         ,@(1096,($Center - 14),187,28) +

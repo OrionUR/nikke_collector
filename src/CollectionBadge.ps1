@@ -18,8 +18,9 @@
         $numbers = @(foreach ($mode in @(@(3,'Light'),@(4,'Light'),@(2,'Light'),@(3,'Original'),@(4,'Original'))) {
             $stage = Read-NikkeText $Image $area $mode[0] $mode[1]
             if ($stage) { $reads.Add($stage) }
-            if ($stage -match '^[,.:·]*(?<level>1[0-5]|[0-9])(?!\d)') {
-                [int]$Matches.level
+            if ($stage -cmatch '^[,.:·]*([0-9A-Za-zØ〇ƷЗз丨|]{1,2})(?![0-9A-Za-zØ〇ƷЗз丨|])') {
+                $number = ConvertFrom-NikkeNumberText $Matches[1]
+                if ($number -cmatch '^(1[0-5]|[0-9])$') { [int]$number }
             }
         })
         if ($numbers.Count -ge 2 -and @($numbers | Select-Object -Unique).Count -eq 1) {

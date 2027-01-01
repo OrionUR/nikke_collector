@@ -165,7 +165,7 @@ if ($Group -in 'All','Names') {
                 $expected = $refs[$id-1].name
                 # The return frame has only 仆. It cannot establish a name on
                 # its own. Its visual traits can still verify earlier fragments.
-                $answer = if ($expected -in '艾玛','银华' -or $tab -eq 'Return') { 'reject' } else { $expected }
+                $answer = if ($tab -eq 'Return') { 'reject' } else { $expected }
                 $page = if ($tab -eq 'Skills') { 'Skills' } else { 'Equipment' }
                 $p = Get-NikkePage $im $page
                 if (-not $p) { throw "未判页 $path" }

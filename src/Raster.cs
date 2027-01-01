@@ -99,6 +99,61 @@ namespace NikkeCollector
             return result;
         }
 
+        // Keep the width and the distribution of ink, independent of strip colour
+        // and the horizontal shift caused by different lengths of percentage.
+        public static byte[] TextMark(Bitmap image, Rectangle area, bool lightLetters)
+        {
+            const int columns = 80, rows = 12;
+            byte[] pixels = LabelLuma(image, area);
+            int left = area.Width, right = -1, top = area.Height, bottom = -1;
+            for (int y = 0; y < area.Height; y++)
+                for (int x = 0; x < area.Width; x++)
+                {
+                    int i = y * area.Width + x;
+                    int contrast = lightLetters ? pixels[i] - 78 : 201 - pixels[i];
+                    pixels[i] = (byte)Math.Max(0, Math.Min(255, contrast * 2));
+                    if (contrast < 58) continue;
+                    left = Math.Min(x, left);
+                    right = Math.Max(x, right);
+                    top = Math.Min(y, top);
+                    bottom = Math.Max(y, bottom);
+                }
+            int w = right - left + 1, h = bottom - top + 1;
+            if (w < 50 || w > 190 || h < 13 || h > 48 || left < 1 || right >= area.Width - 1)
+                return null;
+            byte[] mark = new byte[3 + columns * rows];
+            mark[0] = (byte)w;
+            mark[1] = (byte)h;
+            mark[2] = (byte)left;
+            for (int y = 0; y < rows; y++)
+                for (int x = 0; x < columns; x++)
+                {
+                    int total = 0, count = 0;
+                    for (int yy = y * h / rows; yy < ((y + 1) * h + rows - 1) / rows; yy++)
+                        for (int xx = x * w / columns; xx < ((x + 1) * w + columns - 1) / columns; xx++)
+                        {
+                            total += pixels[(top + yy) * area.Width + left + xx];
+                            count++;
+                        }
+                    mark[3 + y * columns + x] = (byte)(total / count);
+                }
+            return mark;
+        }
+
+        public static double TextMarkDistance(byte[] observed, byte[] sample, int horizontalTolerance)
+        {
+            if (observed == null || observed.Length != sample.Length ||
+                Math.Abs(observed[0] - sample[0]) > 4 || Math.Abs(observed[1] - sample[1]) > 4 ||
+                Math.Abs(observed[2] - sample[2]) > horizontalTolerance) return 1;
+            long sum = 0;
+            for (int i = 3; i < sample.Length; i++)
+            {
+                int d = observed[i] - sample[i];
+                sum += d * d;
+            }
+            return Math.Sqrt((double)sum / (sample.Length - 3)) / 255.0;
+        }
+
         public static double LabelDistance(Bitmap image, Rectangle area, byte[] sample)
         {
             if (sample.Length != area.Height * area.Width) throw new ArgumentException("Label dimensions");

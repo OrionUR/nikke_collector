@@ -26,7 +26,8 @@ function Open-ConfirmedImage($Record,[string]$Id) {
                 $crop=[Drawing.Bitmap]::new($stream)
                 try {
                     if ($crop.Width -ne $pic.area[2] -or $crop.Height -ne $pic.area[3]) { throw '裁图尺寸不匹配。' }
-                    $graphics.DrawImageUnscaled($crop,[int]$pic.area[0],[int]$pic.area[1])
+                    $dest=[Drawing.Rectangle]::new($pic.area[0],$pic.area[1],$crop.Width,$crop.Height)
+                    $graphics.DrawImage($crop,$dest,0,0,$crop.Width,$crop.Height,[Drawing.GraphicsUnit]::Pixel)
                 } finally { $crop.Dispose() }
             } finally { $stream.Dispose() }
         }

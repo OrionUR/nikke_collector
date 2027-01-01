@@ -29,6 +29,29 @@
     return $best
 }
 
+# Call only on the numeric part of a field. Names, labels, units and Roman
+# item identifiers must never go through digit substitutions.
+function ConvertFrom-NikkeNumberText {
+    param([string]$Text)
+    if ($Text -cmatch '^[0-9.,]+$') { return $Text }
+    if ($Text -cnotmatch '^[0-9.,oODdØ〇IiLl丨|ZzƷЗзASsGTBq]+$') { return $Text }
+    $number = $Text -creplace '[oODdØ〇]','0' -creplace '[IiLl丨|]','1' -creplace '[Zz]','2'
+    $number = $number -creplace '[ƷЗз]','3' -creplace 'A','4' -creplace '[Ss]','5'
+    $number = $number -creplace 'G','6' -creplace 'T','7' -creplace 'B','8' -creplace 'q','9'
+    if ($null -ne $script:NikkeDiagnosticReads -and $number -cne $Text) {
+        $script:NikkeDiagnosticReads.Add([ordered]@{method='numeric-ocr'; raw=$Text; candidate=$number})
+    }
+    return $number
+}
+
+$script:NikkeTextMarks = & {
+    $marks = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'text-marks.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+    foreach ($group in $marks.names,$marks.affix) {
+        foreach ($item in $group.PSObject.Properties) { $item.Value = [Convert]::FromBase64String($item.Value) }
+    }
+    return $marks
+}
+
 # The masks and raw pixels are separate checks. An uncertain neighboring
 # digit cannot vote on this position. A split or merged mask is unusable.
 function Get-NikkeDigitEvidence {

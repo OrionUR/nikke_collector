@@ -87,3 +87,58 @@ foreach ($tab in 'Consumables','Materials') {
     }
 }
 '五种小窗口宽度下的 60 次物品栏列表与详情配对通过。'
+
+$lists=@('list.png','v011-full-1440\000-List.png','v011-lobby-forest\000-List.png',
+    'v011-lobby-third\000-List.png','v011-window-1080\000-List.png',
+    'v013-selection\search-d.png','v013-selection\search-variant.png',
+    'v013-selection\search-empty.png','v0111-name\search.png')
+foreach ($sample in $lists) {
+    Invoke-SmallView (Join-Path $Frames $sample) @(1280,1366,1600,1920,2560) {
+        param($Image,$Width)
+        $page=Get-NikkePage $Image List
+        if (-not $page -or $page.SearchOpen -ne ($sample -like '*search*')) { throw "$sample / $Width 列表或搜索状态" }
+    }
+}
+
+$token=[Threading.CancellationToken]::None
+foreach ($id in 31,78,79,82,109,115,124,140,150) {
+    $number=$id.ToString('000')
+    foreach ($tab in 'Detail','Skills','Return') {
+        $expected=if ($tab -eq 'Skills') { 'Skills' } else { 'Equipment' }
+        $other=if ($tab -eq 'Skills') { 'Equipment' } else { 'Skills' }
+        Invoke-SmallView (Join-Path $full "$number-$tab.png") @(1280) {
+            param($Image,$Width)
+            $page=Get-NikkePage $Image $expected
+            if (-not $page -or (Get-NikkePage $Image $other)) { throw "$id / $tab 页签" }
+            if ($id -in 82,124,150 -and $tab -eq 'Detail') {
+                $page | Add-Member NoteProperty Frame @{Image=$Image;Window=[IntPtr]::Zero}
+                $want=$refs[$id-1].name
+                $got=Read-NikkeRoleName @{Detail=$page} $token -VerifySelection -VerifiedQuery $want
+                if ($got -cne $want) { throw "$number 姓名 $got" }
+            }
+        }
+    }
+}
+'45 次列表和搜索状态、装备与技能页签、普通版姓名和士兵 O.W. 通过。'
+
+$popupCount=0
+foreach ($id in 1,2,11,17,22,24,26,27,37,41,43,46,48,49,50,51,53,55,56,58,60,75,76,81) {
+    $number=$id.ToString('000')
+    foreach ($part in $script:SlotPoints.Keys) {
+        $path=Join-Path $full "$number-$part.png"
+        if (-not [IO.File]::Exists($path)) { continue }
+        $popupCount++
+        Invoke-SmallView $path @(1280,1366,1600,2560) {
+            param($Image,$Width)
+            $page=Get-NikkePage $Image Gear
+            if ($page.Part -cne $part -or $page.RowsY.Count -ne 3) { throw "$number / $part / $Width 弹窗" }
+            foreach ($row in 0..2) {
+                $actual=(Read-NikkeAffix $Image $page.RowsY[$row]) -join '/'
+                $want=$refs[$id-1].gear.$part[$row] -join '/'
+                if ($actual -cne $want) { throw "$number / $part / $Width / $row 期望 $want，实际 $actual。" }
+            }
+        }
+    }
+}
+if ($popupCount -ne 44) { throw "缺少装备弹窗样张，实际 $popupCount。" }
+'44 张弹窗在四档宽度下的部位、词条、空槽和百分比通过。'

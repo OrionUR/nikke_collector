@@ -201,6 +201,26 @@ function Read-NikkeIdentitySquad {
     }
 }
 
+# Short, centered labels have clear margins, unlike the scrolling prefix
+# (including its colon). Only compare members of the observed family.
+function Find-NikkeLabelIdentity {
+    param([Drawing.Bitmap]$Image,$Remaining,$Element,$Weapon)
+    if (-not $Element) { return }
+    $marks = $script:NikkeTextMarks.names
+    foreach ($person in $Remaining) {
+        $key = $person.Key
+        if (-not $marks.PSObject.Properties[$key]) { continue }
+        $profile = $script:NikkeIdentityRoster[$key]
+        if ($profile.element -cne $Element) { continue }
+        if ($key -eq '士兵OW') {
+            if ($Weapon -and $Weapon -cne $profile.weapon) { continue }
+        } elseif ($Weapon -cne $profile.weapon) { continue }
+        $label = [NikkeCollector.Raster]::TextMark($Image,[Drawing.Rectangle]::new(2316,309,166,50),$true)
+        $distance = [NikkeCollector.Raster]::TextMarkDistance($label,$marks.$key,3)
+        if ($distance -le 0.105) { return $script:NameLabels[$key] }
+    }
+}
+
 function Read-NikkeIdentityEvidence {
     param($Page, [string[]]$Candidates, [switch]$RequireBoth)
     $image = $Page.Frame.Image
@@ -222,6 +242,9 @@ function Read-NikkeIdentityEvidence {
     })
     $name = $null
     if ($remaining.Count -eq 1 -and $remaining[0].Matches -ge 2) { $name = $script:NameLabels[$remaining[0].Key] }
+    elseif ($remaining.Count) {
+        $name = Find-NikkeLabelIdentity $image $remaining $element $weapon
+    }
     $labels = @($Candidates | ForEach-Object { $script:NameLabels[$_] }) -join ' / '
     if ($script:NikkeCaptureDiagnostics -and $Page.Frame.Image) {
         $read = [ordered]@{ candidates = $labels; squad = $squad.Reads; element = $element; weapon = $weapon }

@@ -98,7 +98,7 @@ function Read-NikkeSkillLevel {
             $area = @($Rectangle.X,$Rectangle.Y,$Rectangle.Width,$Rectangle.Height)
             foreach ($scale in 3,4,5) {
                 $reading = Read-NikkeOcr $Image $area $scale
-                $value = $reading.Text.Trim()
+                $value = ConvertFrom-NikkeNumberText ($reading.Text.Trim())
                 if ($value -cmatch '^[1-9]$') { $ocr.Add([int]$value) }
             }
         }

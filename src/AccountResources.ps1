@@ -173,9 +173,10 @@ function Read-NikkeStockLine {
     foreach ($area in @(@(1120,($Top+45),320,43),@(1028,($Top+47),504,41),@(1180,($Top+47),200,36))) {
         foreach ($scale in 1,2,3,4,5) {
             $line = Read-NikkeText $Image $area $scale
-            if ($line -cnotmatch '^([^:0-9]{1,5}):([0-9]{1,15})$' -or $Matches[2].Length -ne $count) { continue }
+            if ($line -cnotmatch '^([^:0-9]{1,5}):(.{1,15})$' -or $Matches[2].Length -ne $count) { continue }
             if ($Matches[1].IndexOfAny([char[]]'持有数') -lt 0) { continue }
-            $number = [long]$Matches[2]
+            $number = ConvertFrom-NikkeQuantity $Matches[2] -Plain
+            if ($null -eq $number) { continue }
             if ($null -ne $value -and $value -ne $number) { throw "持有数读数冲突（$value / $number）。" }
             $value = $number
             [void]$scales.Add($scale)
@@ -189,6 +190,25 @@ function Read-NikkeStockLine {
     }
 }
 
+function ConvertFrom-NikkeQuantity {
+    param([string]$Text,[switch]$Plain)
+    $digits = ConvertFrom-NikkeNumberText $Text
+    if ($Plain -and $digits.Contains(',')) { return }
+    if ($digits -cmatch "^($script:NikkeQuantityPattern)$") { return [long]$digits.Replace(',','') }
+}
+
+function ConvertFrom-NikkeBoxName {
+    param([string]$Name)
+    if ($Name -cmatch '^成长套组[:：]?([^:：]{1,3})[Hh]$') {
+        $hours = ConvertFrom-NikkeNumberText $Matches[1]
+        if ($hours -cmatch '^[1-9][0-9]{0,2}$') { return "成长套组:${hours}H" }
+    }
+    if ($Name -cmatch '^(.{2})[天夭]成长补给箱$' -and (ConvertFrom-NikkeNumberText $Matches[1]) -ceq '30') {
+        return '30天成长补给箱'
+    }
+    return $Name -creplace '^方舟官方补给物资[丨Il1|]$', '方舟官方补给物资I'
+}
+
 function Read-NikkeBoxTitle {
     param([Drawing.Bitmap]$Image,[int]$Top,[string]$ExpectedKind)
     $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -196,9 +216,7 @@ function Read-NikkeBoxTitle {
     foreach ($area in @(@(1120,$Top,320,45),@(1028,$Top,504,43))) {
         foreach ($scale in 1,2,3,4,5) {
             $name = Read-NikkeText $Image $area $scale
-            $name = $name -creplace '^30夭(?=成长补给箱$)', '30天'
-            $name = $name -creplace '^成长套组:[丨Il]H$', '成长套组:1H'
-            $name = $name -creplace '^方舟官方补给物资[丨Il1|]$', '方舟官方补给物资I'
+            $name = ConvertFrom-NikkeBoxName $name
             $kind = Get-NikkeResourceKind $name
             if (-not $kind) { continue }
             if ($ExpectedKind -and $ExpectedKind -cne $kind) { throw "物品栏图标与详情不符（$name）。" }
@@ -224,9 +242,8 @@ function Read-NikkeMaterialText {
         $text = Read-NikkeText $image $panel $scale Original
         if ($text -cmatch '^(?<title>.*?)持有数:?(?<digits>.*)$') {
             [void]$names.Add($Matches.title)
-            if ($Matches.digits -cmatch "^($script:NikkeQuantityPattern)$") {
-                [void]$values.Add([long]$Matches[1].Replace(',',''))
-            }
+            $quantity = ConvertFrom-NikkeQuantity $Matches.digits
+            if ($null -ne $quantity) { [void]$values.Add($quantity) }
         }
         else { [void]$names.Add($text) }
     }
@@ -248,8 +265,10 @@ function Read-NikkeMaterialText {
     foreach ($area in @(@(1120,($top + 45),320,43),@(1028,($top + 47),504,41))) {
         foreach ($scale in 1,2,3,4) {
             $text = Read-NikkeText $image $area $scale Original
-            if ($text -cnotmatch "^持有数:?($script:NikkeQuantityPattern)$") { continue }
-            [void]$values.Add([long]$Matches[1].Replace(',',''))
+            if ($text -cnotmatch '^持有数:?(.{1,19})$') { continue }
+            $quantity = ConvertFrom-NikkeQuantity $Matches[1]
+            if ($null -eq $quantity) { continue }
+            [void]$values.Add($quantity)
             [void]$scales.Add($scale)
         }
         if ($values.Count -gt 1) { throw "持有数读数冲突（$($values -join ' / ')）。" }
@@ -279,11 +298,10 @@ function Read-NikkeInventoryDetail {
     foreach ($spec in @(@(4,'Original'),@(3,'Original'),@(5,'Original'),@(3,'SoftDark'),@(4,'SoftDark'))) {
         if ($spec[1] -eq 'SoftDark' -and $scales.Count -ge 2 -and $confirmedName) { break }
         $text = Read-NikkeText $Detail.Frame.Image $area $spec[0] $spec[1]
-        if ($text -notmatch "^(?<name>[^:]{2,36}?(?::[^:]{1,4})?)持有数:?(?<quantity>$script:NikkeQuantityPattern)$") { continue }
-        $value = [long]($Matches.quantity -replace ',', '')
-        $name = $Matches.name -creplace '^30夭(?=成长补给箱$)', '30天'
-        $name = $name -creplace $arkSupplyTitlePattern, '方舟官方补给物资I'
-        $name = $name -creplace '^成长套组:[丨Il]H$', '成长套组:1H'
+        if ($text -notmatch "^(?<name>[^:]{2,36}?(?::[^:]{1,4})?)持有数:?(?<quantity>.{1,19})$") { continue }
+        $value = ConvertFrom-NikkeQuantity $Matches.quantity
+        if ($null -eq $value) { continue }
+        $name = ConvertFrom-NikkeBoxName $Matches.name
         if ($null -ne $quantity -and $quantity -ne $value) { throw "持有数读数冲突（$quantity / $value）。" }
         $quantity = $value
         [void]$scales.Add($spec[0])
@@ -376,10 +394,13 @@ function Read-NikkeBoxHours {
     if ($KnownBox) { $variants += @(@(4,'Dark'),@(3,'Dark'),@(5,'Dark'),@(2,'Dark')) }
     foreach ($spec in $variants) {
         $text = Read-NikkeText $Image $Area $spec[0] $spec[1]
-        if ($text -match '^(?<hours>[1-9]\d?)小时$') { return [int]$Matches.hours }
-        if ($KnownBox -and $text -match '^(?<hours>[1-9]\d?)(?:小(?:的)?|刂[明叨谢]?)$') {
-            $partial.Add([int]$Matches.hours)
-        }
+        if ($text -cnotmatch '^(.{1,2})(小时|小的?|刂[明叨谢]?)$') { continue }
+        $complete = $Matches[2] -ceq '小时'
+        if (-not ($KnownBox -or $complete)) { continue }
+        $hours = ConvertFrom-NikkeNumberText $Matches[1]
+        if ($hours -cnotmatch '^[1-9][0-9]?$') { continue }
+        if ($complete -and $text -ceq "${hours}小时" -and -not $partial.Count) { return [int]$hours }
+        $partial.Add([int]$hours)
     }
     $values = @($partial | Select-Object -Unique)
     if ($partial.Count -ge 2 -and $values.Count -eq 1) { return $values[0] }
@@ -414,32 +435,64 @@ function Read-NikkeSynchronizerLevel {
     $seen = [Collections.Generic.List[string]]::new()
     $conflicts = [Collections.Generic.List[string]]::new()
     $trace.reason = 'insufficient'
-    foreach ($spec in @(@(4,'Original'),@(4,'Dark'),@(3,'Original'),@(5,'Original'),@(3,'SoftDark'))) {
+    $modes = @(@(4,'Original'),@(4,'Dark'),@(3,'Original'),@(5,'Original'),@(3,'SoftDark'))
+    $modes += @(@(2,'Original'),@(2,'Dark'),@(3,'Dark'),@(4,'SoftDark'),@(4,'Original'))
+    $scales = [Collections.Generic.HashSet[int]]::new()
+    $inks = [Collections.Generic.HashSet[string]]::new()
+    $extended = $false
+    $weakRepair = $false
+    for ($pass=0; $pass -lt $modes.Count; $pass++) {
+        if ($pass -eq 5) {
+            # A correction without full stroke consensus needs extra scales
+            # and an independent complete numeric reading.
+            if ($conflicts.Count -or ($votes.Count -ge 2 -and -not $weakRepair)) { break }
+            $extended = $true
+        }
+        $spec = $modes[$pass]
+        if ($pass -eq 9) { $label = @(($left-2),($top-2),($right-$left+4),($bottom-$top+4)) }
         $text = Read-NikkeText $Image $label $spec[0] $spec[1]
         if (-not $text) { continue }
         $seen.Add($text)
-        if ($text.Length -ne $digits.Count -or $text -cnotmatch '^[1-9日旦][0-9D囗日旦]*$') { continue }
-        $candidate = $text.ToCharArray()
+        if ($text.Length -ne $digits.Count) { continue }
+        # Reject partial strings (e.g. "04,") before any digit may veto a reading.
+        $candidate = ConvertFrom-NikkeNumberText ($text -creplace '[日旦]','8' -creplace '囗','0')
+        if ($candidate -cnotmatch '^[1-9][0-9]*$') { continue }
+        $weak = $false
         $complete = $true
         for ($i=0; $i -lt $digits.Count; $i++) {
-            $verified = $evidence[$i].confirmed
-            if ($candidate[$i] -in [char[]]'D囗日旦') {
-                $needed = if ($candidate[$i] -in [char[]]'D囗') { '0' } else { '8' }
-                if ($verified -cne $needed) { $complete=$false; break }
-                $candidate[$i] = [char]$needed
+            $position = $evidence[$i]
+            $verified = $position.confirmed
+            $needed = [string]$candidate[$i]
+            if ($text[$i] -cne $candidate[$i]) {
+                # A replacement needs its own pixel evidence. This also prevents
+                # a weak middle stroke in an 8 being read as D or O.
+                if ($verified -cne $needed) {
+                    if ($verified -or $needed -in '0','8' -or $position.template -cne $needed -or
+                        $position.raw -cnotin $needed,'?') { $complete=$false; break }
+                    $weak = $true
+                }
             }
-            elseif ($verified -and $verified -cne [string]$candidate[$i]) {
+            elseif ($verified -and $verified -cne $needed) {
                 $conflicts.Add($text)
                 $complete=$false
                 break
             }
         }
-        if ($complete) { $votes.Add((-join $candidate)) }
+        if ($complete) {
+            if ($weak) { $weakRepair = $true }
+            $votes.Add($candidate)
+            [void]$scales.Add($spec[0])
+            [void]$inks.Add($spec[1])
+        }
     }
+    $trace.extended = $extended
+    $trace.weakRepair = $weakRepair
     $trace.votes = $votes.ToArray()
     $trace.conflicts = $conflicts.ToArray()
     # Never splice unrelated partial OCR strings into a level.
-    if ($votes.Count -ge 2 -and @($votes | Select-Object -Unique).Count -eq 1) {
+    if ($votes.Count -ge 2 -and @($votes | Select-Object -Unique).Count -eq 1 -and
+        (-not $weakRepair -or ($extended -and $seen.Contains($votes[0]))) -and
+        (-not $extended -or ($votes.Count -ge 3 -and $scales.Count -ge 2 -and $inks.Count -ge 2 -and -not $conflicts.Count))) {
         $direct = @($seen | Where-Object {$_ -ceq $votes[0]}).Count
         # Only an isolated outlier disproved by the pixels can be dropped.
         # Repaired strings alone cannot overrule a different all-numeric read.
@@ -451,7 +504,7 @@ function Read-NikkeSynchronizerLevel {
         }
     }
     if ($conflicts.Count) { $trace.reason='stroke-conflict' }
-    elseif ($votes.Count -gt 1) { $trace.reason='ocr-conflict' }
+    elseif (@($votes | Select-Object -Unique).Count -gt 1) { $trace.reason='ocr-conflict' }
     throw "无法确认首位妮姬的同步器等级（$($seen -join ' / ')）。"
 }
 

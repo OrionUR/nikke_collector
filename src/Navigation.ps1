@@ -147,6 +147,38 @@ function Test-NikkeListToggle {
     return ($color.B - $color.R -gt 90 -and $color.G - $color.R -gt 65)
 }
 
+function Test-NikkeRosterLabel {
+    param([Drawing.Bitmap]$Image,[switch]$Order)
+    if ($Order) {
+        $area = @(1481,269,104,44)
+        if (Test-NikkeText $Image $area '战斗力') { return $true }
+        $wide = @(1476,268,120,48)
+        return ((Read-NikkeText $Image $area 3) -ceq '战斗力' -and
+            (Read-NikkeText $Image $wide 4) -ceq '战斗力') -or
+            ((Read-NikkeText $Image $area 1) -ceq '战斗力' -and
+            (Read-NikkeText $Image $wide 3) -ceq '战斗力')
+    }
+    $area = @(15,32,92,36)
+    if (Test-NikkeText $Image $area '妮姬') { return $true }
+    return ((Read-NikkeText $Image $area 6) -ceq '妮姬' -or
+        (Read-NikkeText $Image $area 4) -ceq '妮姬') -and
+        (Read-NikkeText $Image @(0,25,140,54) 6) -ceq '妮姬'
+}
+
+function Test-NikkeDetailTab {
+    param([Drawing.Bitmap]$Image,[int[]]$Area,[string]$Expected)
+    $wide = @($Area[0],($Area[1]-4),$Area[2],($Area[3]+8))
+    $hits = 0
+    foreach ($scale in 4,5,3) {
+        $region = if ($scale -eq 3) { $wide } else { $Area }
+        $read = Read-NikkeText $Image $region $scale
+        if ($read -cnotin '装备','技能') { continue }
+        if ($read -cne $Expected) { return $false }
+        $hits++
+    }
+    return $hits -ge 2
+}
+
 function Get-NikkePage {
     param([System.Drawing.Bitmap]$Image, [string]$Expected, [ref]$FailureDetail, [ref]$FailureRegions)
     switch ($Expected) {
@@ -168,8 +200,7 @@ function Get-NikkePage {
             if ($null -ne $FailureDetail) { $FailureDetail.Value = "大厅商店和任务标志校验失败。OCR「$shop」 / 「$tasks」。" }
         }
         { $_ -in @('List','Search','PlainList') } {
-            if ((Test-NikkeText $Image @(15,32,92,36) '妮姬') -and
-                (Test-NikkeText $Image @(1481,269,104,44) '战斗力')) {
+            if ((Test-NikkeRosterLabel $Image) -and (Test-NikkeRosterLabel $Image -Order)) {
                 $searchOpen = Test-NikkeListToggle $Image 909
                 if (($Expected -eq 'Search' -and -not $searchOpen) -or
                     ($Expected -eq 'PlainList' -and $searchOpen)) { return }
@@ -209,7 +240,9 @@ function Get-NikkePage {
                     $original = Read-NikkeText $Image $label 2
                     if ($original -cne $expectedTab) {
                         $larger = Read-NikkeText $Image $label 3
-                        if ($larger -cne $expectedTab) {
+                        if ($larger -cne $expectedTab -and
+                            ($light -cin '装备','技能' -or $original -cin '装备','技能' -or $larger -cin '装备','技能' -or
+                             -not (Test-NikkeDetailTab $Image $label $expectedTab))) {
                             $tabReads.Add("y=$($label[1]) 亮字「$light」原色「$original」放大「$larger」")
                             continue
                         }
@@ -238,16 +271,19 @@ function Get-NikkePage {
 
                 # Description height varies by equipment. Locate the effects heading inside the modal.
                 $area = @(1192,618,218,482)
-                $recognized = Read-NikkeOcr $Image $area 2
-                foreach ($line in $recognized.Lines) {
-                    $heading = $line.Text -replace '\s+', ''
-                    if ($heading -notmatch '^改造装.?效果$') { continue }
-                    $word = $line.Words | Select-Object -First 1
-                    $bounds = $word.BoundingRect
-                    $headingY = $area[1] + [int][Math]::Round(($bounds.Y + $bounds.Height / 2.0) / 2.0)
-                    return [pscustomobject]@{
-                        Page = $Expected; Part = $part; CloseY = $closeY
-                        RowsY = @((94 + $headingY), (142 + $headingY), (190 + $headingY))
+                foreach ($scale in 2,1,4) {
+                    $reading = Read-NikkeOcr $Image $area $scale
+                    if ($scale -eq 2) { $recognized = $reading }
+                    foreach ($line in $reading.Lines) {
+                        $heading = $line.Text -replace '\s+', ''
+                        if ($heading -cnotmatch '^改造装.?效果$') { continue }
+                        $word = $line.Words | Select-Object -First 1
+                        $bounds = $word.BoundingRect
+                        $headingY = $area[1] + [int][Math]::Round(($bounds.Y + $bounds.Height / 2.0) / $scale)
+                        return [pscustomobject]@{
+                            Page = $Expected; Part = $part; CloseY = $closeY
+                            RowsY = @((94 + $headingY), (142 + $headingY), (190 + $headingY))
+                        }
                     }
                 }
                 if ([NikkeCollector.Raster]::HasTierTitle($Image, $closeY) -and
