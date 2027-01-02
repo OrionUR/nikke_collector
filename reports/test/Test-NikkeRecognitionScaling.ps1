@@ -21,26 +21,79 @@ function Invoke-SmallView($Path,$Widths,[scriptblock]$Check) {
     } finally { $source.Dispose() }
 }
 
-# Simulate the info icon being read as O. Neither one clean crop nor a
-# conflicting full-width read can establish the tab.
+# Only a single, complete tab keyword can identify the active tab.
 & {
+    foreach ($case in @(
+        @('装备 0','装备'), @('装备O','装备'), @('》装备','装备'), @('技能①','技能'),
+        @('装备 技能',$null), @('装',$null), @('技',$null), @('',$null)
+    )) {
+        if ((Get-NikkeDetailTabKeyword $case[0]) -cne $case[1]) { throw "页签关键词错误 $case" }
+    }
     function Read-NikkeText($Image,$Area,$Scale) {
         if ($Area[2] -eq 119) { return $fullRead }
         if ($Area[0] -ne 2141 -or $Area[2] -ne 69) { throw '文字区应避开信息图标。' }
-        if ($Area[1] -eq $y -and $Area[3] -eq 34 -and $Scale -eq 2) { return $shortRead }
-        if ($Area[1] -eq $y-4 -and $Area[3] -eq 42 -and $Scale -eq 4) { return $tallRead }
+        if ($Scale -eq 6) { $sixReads.Add($Area[3]) }
+        if ($Area[1] -eq $y -and $Area[3] -eq 34) {
+            if ($Scale -eq 2) { return $shortRead }
+            if ($Scale -eq 6) { return $shortSix }
+        }
+        if ($Area[1] -eq $y-4 -and $Area[3] -eq 42) {
+            if ($Scale -eq 4) { return $tallRead }
+            if ($Scale -eq 6) { return $tallSix }
+        }
         throw '页签补读区域或倍率不符。'
     }
     foreach ($y in 929,879) {
         $label=@(2141,$y,119,34)
         foreach ($case in @(
-            @('装备O','装备','装备',$true), @('装备O','装备','',$false),
-            @('装备O','','装备',$false), @('装备O','装备','技能',$false),
-            @('技能','装备','装备',$false), @('装备O','装备O','装备O',$false)
+            @('装备','装备O','','','','',$true,''),
+            @('技能','','','技能 0','','',$true,''),
+            @('装备','装备技能','》装备','','','',$true,''),
+            @('装备','技能O','装备','装备','装备','装备',$false,''),
+            @('装备','','装备','技能','装备','装备',$false,''),
+            @('装备','','','','装备O','》装备',$true,'34,42'),
+            @('技能','装备技能','','','技能','技能 0',$true,'34,42'),
+            @('装备','','','','装备','',$false,'34,42'),
+            @('装备','','','','装备','技能',$false,'34,42'),
+            @('装备','','','','','装备',$false,'34'),
+            @('装备','','','','装备技能','装备',$false,'34')
         )) {
-            $fullRead,$shortRead,$tallRead,$want=$case
-            if ((Test-NikkeDetailTab $null $label '装备') -ne $want) { throw "页签复核失败 y=$y $case" }
+            $target,$fullRead,$shortRead,$tallRead,$shortSix,$tallSix,$want,$heights=$case
+            $sixReads=[Collections.Generic.List[int]]::new()
+            if ((Test-NikkeDetailTab $null $label $target) -ne $want -or ($sixReads -join ',') -cne $heights) {
+                throw "页签复核失败 y=$y $case"
+            }
         }
+    }
+}
+
+# The two possible 1258-wide client heights give different OCR results.
+$normalize=[NikkeCollector.Desktop].GetMethod('NormalizeFrame',[Reflection.BindingFlags]'NonPublic,Static')
+foreach ($height in 707,708) {
+    $client=[Drawing.Rectangle]::new(0,0,1258,$height)
+    foreach ($sample in '009-Return','043-Return','065-Detail','079-Return','115-Return','120-Skills','030-Return') {
+        $source=[Drawing.Bitmap]::new((Join-Path $full "$sample.png"))
+        try { $small=Resize-ResourceFixture $source 1258 $height }
+        finally { $source.Dispose() }
+        try { $frame=$normalize.Invoke($null,@([IntPtr]1,$client,$small)) }
+        finally { $small.Dispose() }
+        try {
+            $expected,$other=if ($sample -like '*-Skills') { 'Skills','Equipment' } else { 'Equipment','Skills' }
+            $failure=''
+            $script:NikkeDiagnosticReads=[Collections.Generic.List[object]]::new()
+            $page=Get-NikkePage $frame.Image $expected -FailureDetail ([ref]$failure)
+            $six=@($script:NikkeDiagnosticReads | Where-Object { $_.area[0] -eq 2141 -and $_.scale -eq 6 })
+            $script:NikkeDiagnosticReads=$null
+            if ($sample -eq '030-Return') {
+                if ($page -or $failure -notlike '详情辅助标题*') { throw "遮挡标题不应通过 $height" }
+                continue
+            }
+            if (-not $page -or -not $page.Signature -or (Get-NikkePage $frame.Image $other)) {
+                throw "1258x$height $sample 页签错误 $failure"
+            }
+            $needSix=$height -eq 707 -and $sample -in '043-Return','065-Detail'
+            if ($six.Count -ne (2 * [int]$needSix)) { throw "1258x$height $sample 的 6 倍补读次数异常" }
+        } finally { $frame.Dispose() }
     }
 }
 foreach ($number in '095','098') {
@@ -70,7 +123,7 @@ if ($DetailDiagnostic) {
     } finally { $zip.Dispose() }
     '2414 宽装备页超时原图和 574 级同步器通过。'
 }
-'两种布局的页签补读、冲突拦截和 2414 宽技能页通过。'
+'两种布局的关键词匹配、冲突拦截、1258 宽两种高度的页签复核和 2414 宽技能页通过。'
 
 # Weak T10 marks at the left, ordinary cards and the core badge are tested
 # before any popup exists. Check the actual page offset, including compact UI.

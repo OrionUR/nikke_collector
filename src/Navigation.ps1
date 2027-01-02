@@ -165,25 +165,33 @@ function Test-NikkeRosterLabel {
         (Read-NikkeText $Image @(0,25,140,54) 6) -ceq '妮姬'
 }
 
+function Get-NikkeDetailTabKeyword {
+    param([string]$Text)
+    $equipment = $Text.Contains('装备')
+    $skills = $Text.Contains('技能')
+    if ($equipment -eq $skills) { return }
+    if ($equipment) { return '装备' }
+    return '技能'
+}
+
 function Test-NikkeDetailTab {
     param([Drawing.Bitmap]$Image,[int[]]$Area,[string]$Expected)
     $wide = @($Area[0],($Area[1]-4),$Area[2],($Area[3]+8))
-    $hits = 0
-    foreach ($scale in 4,5,3) {
-        $region = if ($scale -eq 3) { $wide } else { $Area }
-        $read = Read-NikkeText $Image $region $scale
-        if ($read -cnotin '装备','技能') { continue }
-        if ($read -cne $Expected) { return $false }
-        $hits++
-    }
-    if ($hits -ge 2) { return $true }
-
-    # The blue info icon can be read as an O. End both crops at x=2210,
-    # between the last character and the icon, for either vertical layout.
+    # End the text crops before the blue info icon in both layouts.
     $textOnly = @($Area[0],$Area[1],69,$Area[3])
     $textTall = @($wide[0],$wide[1],69,$wide[3])
-    return (Read-NikkeText $Image $textOnly 2) -ceq $Expected -and
-        (Read-NikkeText $Image $textTall 4) -ceq $Expected
+    $found = $false
+    foreach ($sample in @(@($Area,4),@($Area,5),@($wide,3),@($textOnly,2),@($textTall,4))) {
+        $tab = Get-NikkeDetailTabKeyword (Read-NikkeText $Image $sample[0] $sample[1])
+        if (-not $tab) { continue }
+        if ($tab -cne $Expected) { return $false }
+        $found = $true
+    }
+    if ($found) { return $true }
+
+    # At 6x both crop heights must independently confirm the same tab.
+    return (Get-NikkeDetailTabKeyword (Read-NikkeText $Image $textOnly 6)) -ceq $Expected -and
+        (Get-NikkeDetailTabKeyword (Read-NikkeText $Image $textTall 6)) -ceq $Expected
 }
 
 function Get-NikkePage {
@@ -243,17 +251,22 @@ function Get-NikkePage {
             foreach ($offsetY in @(0,-50)) {
                 $label = @(2141,(929 + $offsetY),119,34)
                 $light = Read-NikkeText $Image $label 3 Light
-                if ($light -cne $expectedTab) {
+                $tab = Get-NikkeDetailTabKeyword $light
+                $reads = "y=$($label[1]) 亮字「$light」"
+                if (-not $tab) {
                     $original = Read-NikkeText $Image $label 2
-                    if ($original -cne $expectedTab) {
-                        $larger = Read-NikkeText $Image $label 3
-                        if ($larger -cne $expectedTab -and
-                            ($light -cin '装备','技能' -or $original -cin '装备','技能' -or $larger -cin '装备','技能' -or
-                             -not (Test-NikkeDetailTab $Image $label $expectedTab))) {
-                            $tabReads.Add("y=$($label[1]) 亮字「$light」原色「$original」放大「$larger」")
-                            continue
-                        }
-                    }
+                    $tab = Get-NikkeDetailTabKeyword $original
+                    $reads += "原色「$original」"
+                }
+                if (-not $tab) {
+                    $larger = Read-NikkeText $Image $label 3
+                    $tab = Get-NikkeDetailTabKeyword $larger
+                    $reads += "放大「$larger」"
+                }
+                if (($tab -and $tab -cne $expectedTab) -or
+                    (-not $tab -and -not (Test-NikkeDetailTab $Image $label $expectedTab))) {
+                    $tabReads.Add($reads)
+                    continue
                 }
                 $tabConfirmed = $true
                 $signature = Get-NikkeRoleSignature $Image $offsetY
