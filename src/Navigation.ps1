@@ -176,7 +176,14 @@ function Test-NikkeDetailTab {
         if ($read -cne $Expected) { return $false }
         $hits++
     }
-    return $hits -ge 2
+    if ($hits -ge 2) { return $true }
+
+    # The blue info icon can be read as an O. End both crops at x=2210,
+    # between the last character and the icon, for either vertical layout.
+    $textOnly = @($Area[0],$Area[1],69,$Area[3])
+    $textTall = @($wide[0],$wide[1],69,$wide[3])
+    return (Read-NikkeText $Image $textOnly 2) -ceq $Expected -and
+        (Read-NikkeText $Image $textTall 4) -ceq $Expected
 }
 
 function Get-NikkePage {

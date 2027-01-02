@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$Frames, [string]$ProjectRoot)
+param([string]$Frames, [string]$ProjectRoot, [string]$DetailDiagnostic)
 $ErrorActionPreference='Stop'
 if (-not $Frames) { $Frames=Join-Path $PSScriptRoot 'frames' }
 if (-not $ProjectRoot) { $ProjectRoot=Split-Path (Split-Path $PSScriptRoot) }
@@ -20,6 +20,57 @@ function Invoke-SmallView($Path,$Widths,[scriptblock]$Check) {
         }
     } finally { $source.Dispose() }
 }
+
+# Simulate the info icon being read as O. Neither one clean crop nor a
+# conflicting full-width read can establish the tab.
+& {
+    function Read-NikkeText($Image,$Area,$Scale) {
+        if ($Area[2] -eq 119) { return $fullRead }
+        if ($Area[0] -ne 2141 -or $Area[2] -ne 69) { throw '文字区应避开信息图标。' }
+        if ($Area[1] -eq $y -and $Area[3] -eq 34 -and $Scale -eq 2) { return $shortRead }
+        if ($Area[1] -eq $y-4 -and $Area[3] -eq 42 -and $Scale -eq 4) { return $tallRead }
+        throw '页签补读区域或倍率不符。'
+    }
+    foreach ($y in 929,879) {
+        $label=@(2141,$y,119,34)
+        foreach ($case in @(
+            @('装备O','装备','装备',$true), @('装备O','装备','',$false),
+            @('装备O','','装备',$false), @('装备O','装备','技能',$false),
+            @('技能','装备','装备',$false), @('装备O','装备O','装备O',$false)
+        )) {
+            $fullRead,$shortRead,$tallRead,$want=$case
+            if ((Test-NikkeDetailTab $null $label '装备') -ne $want) { throw "页签复核失败 y=$y $case" }
+        }
+    }
+}
+foreach ($number in '095','098') {
+    Invoke-SmallView (Join-Path $full "$number-Skills.png") @(2414) {
+        param($Image,$Width)
+        $page=Get-NikkePage $Image Skills
+        if (-not $page -or $page.OffsetY -ne 0 -or (Get-NikkePage $Image Equipment)) { throw "$number / $Width 技能页签" }
+    }
+}
+if ($DetailDiagnostic) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip=[IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $DetailDiagnostic).FullName)
+    try {
+        $entries=@($zip.Entries | Where-Object { $_.FullName.Replace('\','/') -cmatch '^resources/\d+-Waiting-Equipment-\d+-2414x1358\.png$' })
+        if ($entries.Count -ne 1 -or $entries[0].Length -gt 20MB) { throw '需要 574 级装备页超时的诊断包。' }
+        $stream=$entries[0].Open()
+        try {
+            $image=[Drawing.Bitmap]::new($stream)
+            try {
+                $page=Get-NikkePage $image Equipment
+                if (-not $page -or $page.OffsetY -ne 0 -or -not $page.Signature -or
+                    (Get-NikkePage $image Skills) -or (Read-NikkeSynchronizerLevel $image) -ne 574) {
+                    throw '未正确确认装备页、角色特征和 574 级同步器。'
+                }
+            } finally { $image.Dispose() }
+        } finally { $stream.Dispose() }
+    } finally { $zip.Dispose() }
+    '2414 宽装备页超时原图和 574 级同步器通过。'
+}
+'两种布局的页签补读、冲突拦截和 2414 宽技能页通过。'
 
 # Weak T10 marks at the left, ordinary cards and the core badge are tested
 # before any popup exists. Check the actual page offset, including compact UI.
